@@ -1,0 +1,552 @@
+"""Tests for the PyLean command-line interface (pylean.cli.main).
+
+All commands are driven in-process via ``main(argv)`` and the return code
+is asserted.  ``capsys`` captures stdout/stderr and ``tmp_path`` provides
+throwaway module files.
+"""
+import json
+import sys
+
+import pytest
+
+import pylean.cli.main  # noqa: F401  (loads the module; the package attr
+# ``pylean.cli.main`` is shadowed by the re-exported ``main`` function)
+from pylean.cli.main import (
+    build_parser,
+    cmd_check,
+    cmd_inspect,
+    cmd_inspect_axioms,
+    cmd_interactive,
+    cmd_normalize,
+    cmd_prove,
+    cmd_report,
+    cmd_search,
+    cmd_verify_program,
+    cmd_version,
+    main,
+)
+from pylean.version import __version__
+
+GOOD_MODULE = '''\
+from __future__ import annotations
+from pylean.api import theorem, prove
+from pylean.tactics import intro, rfl
+
+
+@theorem
+def my_refl(n: Nat):
+    return n == n
+
+
+@prove(my_refl)
+def my_refl_proof():
+    intro("n")
+    rfl()
+'''
+
+KERNEL_ERROR_MODULE = '''\
+from __future__ import annotations
+from pylean.api import theorem
+
+
+@theorem
+def bad_thm(n: Nat):
+    return n + 1
+'''
+
+SYNTAX_ERROR_MODULE = '''\
+def broken(:
+    pass
+'''
+
+NO_DECL_MODULE = 'from pylean.api import theorem\n'
+
+GOOD_CONTRACT_MODULE = '''\
+from pylean.verification import contract, requires, ensures
+
+
+@contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result == x + 1)
+def increment(x):
+    return x + 1
+
+
+def plain_helper(x):
+    return x
+'''
+
+FAILING_CONTRACT_MODULE = '''\
+from pylean.verification import contract, requires, ensures
+
+
+@contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result == x + 2)
+def increment(x):
+    return x + 1
+'''
+
+BROKEN_CONTRACT_MODULE = '''\
+from pylean.verification import contract
+
+
+@contract
+def loopy(x):
+    while x > 0:
+        x = x - 1
+    return x
+'''
+
+
+def _write(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+# ---------------------------------------------------------------------------
+# build_parser
+# ---------------------------------------------------------------------------
+
+
+def test_build_parser_accepts_every_subcommand():
+    """Every documented subcommand parses and wires the right handler."""
+    parser = build_parser()
+
+    cases = [
+        (["check", "f.pylean"], "check", cmd_check),
+        (["prove", "f.pylean"], "prove", cmd_prove),
+        (["interactive"], "interactive", cmd_interactive),
+        (["interactive", "f.pylean"], "interactive", cmd_interactive),
+        (["inspect", "Nat.zero"], "inspect", cmd_inspect),
+        (["inspect-axioms", "add_zero"], "inspect-axioms", cmd_inspect_axioms),
+        (["search", "nat"], "search", cmd_search),
+        (["normalize", "2 + 3"], "normalize", cmd_normalize),
+        (["verify-program", "f.py"], "verify-program", cmd_verify_program),
+        (["report", "f.py"], "report", cmd_report),
+        (["report", "f.py", "--json"], "report", cmd_report),
+        (["version"], "version", cmd_version),
+    ]
+    for argv, command, fn in cases:
+        args = parser.parse_args(argv)
+        assert args.command == command
+        assert args.fn is fn
+
+    assert parser.parse_args(["interactive"]).file is None
+    assert parser.parse_args(["interactive", "f.pylean"]).file == "f.pylean"
+    assert parser.parse_args(["report", "f.py"]).json is False
+    assert parser.parse_args(["report", "f.py", "--json"]).json is True
+    assert parser.parse_args(["normalize", "1*2"]).expression == "1*2"
+
+
+def test_build_parser_program_name_and_description(capsys):
+    """The parser describes itself as the pylean program."""
+    parser = build_parser()
+    assert parser.prog == "pylean"
+    assert "theorem prover" in parser.description
+
+
+def test_version_command_output(capsys):
+    """``pylean version`` prints the package version and succeeds."""
+    assert main(["version"]) == 0
+    assert capsys.readouterr().out == "PyLean " + __version__ + "\n"
+
+
+def test_version_subcommand_handler(capsys):
+    """cmd_version prints the same banner directly."""
+    assert cmd_version(None) == 0
+    assert "PyLean" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# main dispatch
+# ---------------------------------------------------------------------------
+
+
+def test_main_without_command_prints_help(capsys):
+    """No subcommand at all: print help, exit 0."""
+    assert main([]) == 0
+    out = capsys.readouterr().out
+    assert "usage: pylean" in out
+    assert "PyLean: a Python-native theorem prover" in out
+    assert "check" in out and "inspect-axioms" in out
+
+
+def test_main_unknown_subcommand_exits_with_argparse_error(capsys):
+    """An invalid choice is rejected by argparse with exit code 2."""
+    with pytest.raises(SystemExit) as exc:
+        main(["frobnicate"])
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_main_missing_required_argument_exits(capsys):
+    """Subcommands with required positional args reject empty argv."""
+    for argv in (["check"], ["inspect"], ["normalize"], ["verify-program"]):
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == 2
+
+
+def test_main_help_flag_exits_zero(capsys):
+    """``--help`` exits 0 after printing the usage."""
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+    assert exc.value.code == 0
+    assert "usage: pylean" in capsys.readouterr().out
+
+
+def test_main_dispatches_to_subcommand_handler(monkeypatch, capsys):
+    """main() runs the handler stored on the parsed args and returns its code.
+
+    The version banner is produced by ``cmd_version`` reading the module
+    global ``__version__``; patching that global through the module object
+    (kept in ``sys.modules``) proves the dispatch happened.
+    """
+    module = sys.modules["pylean.cli.main"]
+    monkeypatch.setattr(module, "__version__", "999.999")
+    assert main(["version"]) == 0
+    assert capsys.readouterr().out == "PyLean 999.999\n"
+
+
+# ---------------------------------------------------------------------------
+# check / prove
+# ---------------------------------------------------------------------------
+
+
+def test_check_valid_module(tmp_path, capsys):
+    """A file with a proven theorem is checked successfully."""
+    path = _write(tmp_path, "good_mod.py", GOOD_MODULE)
+    assert main(["check", path]) == 0
+    out = capsys.readouterr().out
+    assert "checked 1 declaration(s):" in out
+    assert "  my_refl" in out
+
+
+def test_check_module_without_declarations(tmp_path, capsys):
+    """A module that adds nothing still reports zero declarations."""
+    path = _write(tmp_path, "empty_mod.py", NO_DECL_MODULE)
+    assert main(["check", path]) == 0
+    assert "checked 0 declaration(s):" in capsys.readouterr().out
+
+
+def test_check_nonexistent_file(tmp_path, capsys):
+    """A missing file is a generic error, exit code 1."""
+    missing = str(tmp_path / "does_not_exist.py")
+    assert main(["check", missing]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("ERROR:")
+    assert "No such file" in err
+
+
+def test_check_syntax_error_file(tmp_path, capsys):
+    """A file Python cannot parse reports a generic error."""
+    path = _write(tmp_path, "broken_mod.py", SYNTAX_ERROR_MODULE)
+    assert main(["check", path]) == 1
+    assert "ERROR:" in capsys.readouterr().err
+
+
+def test_check_kernel_error_file(tmp_path, capsys):
+    """An ill-typed theorem statement produces the KERNEL ERROR banner."""
+    path = _write(tmp_path, "kernel_err_mod.py", KERNEL_ERROR_MODULE)
+    assert main(["check", path]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("KERNEL ERROR:")
+    assert "bad_thm" in err or "not-a-type" in err
+
+
+def test_prove_behaves_like_check(tmp_path, capsys):
+    """``prove`` is an alias of ``check`` for both outcomes."""
+    good = _write(tmp_path, "prove_good.py", GOOD_MODULE)
+    bad = _write(tmp_path, "prove_bad.py", KERNEL_ERROR_MODULE)
+    assert main(["prove", good]) == 0
+    assert "checked 1 declaration(s):" in capsys.readouterr().out
+    assert main(["prove", bad]) == 1
+    assert "KERNEL ERROR" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# inspect / inspect-axioms
+# ---------------------------------------------------------------------------
+
+
+def test_inspect_constructor_declaration(capsys):
+    """inspect prints name, kind, type and dependencies."""
+    assert main(["inspect", "Nat.zero"]) == 0
+    out = capsys.readouterr().out
+    assert "name:      Nat.zero" in out
+    assert "kind:      constructor" in out
+    assert "type:      Nat" in out
+    assert "depends on: Nat" in out
+
+
+def test_inspect_theorem_with_value(capsys):
+    """Theorems show their proof term (truncated) and dependencies."""
+    assert main(["inspect", "add_zero"]) == 0
+    out = capsys.readouterr().out
+    assert "name:      add_zero" in out
+    assert "kind:      theorem" in out
+    assert "value:     fun (n : Nat)" in out
+    assert "depends on:" in out
+    assert "Nat.add" in out
+
+
+def test_inspect_inductive_with_universe_levels(capsys):
+    """Universe-polymorphic declarations show their level parameters."""
+    assert main(["inspect", "Eq"]) == 0
+    out = capsys.readouterr().out
+    assert "levels:    u" in out
+    assert "type:      Sort u" in out
+
+
+def test_inspect_unknown_declaration(capsys):
+    """Unknown names exit 1 with a message on stderr."""
+    assert main(["inspect", "no_such_decl_xyz"]) == 1
+    assert "unknown declaration: no_such_decl_xyz" in capsys.readouterr().err
+
+
+def test_inspect_axioms_without_axioms(capsys):
+    """A kernel-proven theorem has an empty axiom footprint."""
+    assert main(["inspect-axioms", "add_zero"]) == 0
+    assert "add_zero depends on no axioms" in capsys.readouterr().out
+
+
+def test_inspect_axioms_unknown_declaration(capsys):
+    assert main(["inspect-axioms", "no_such_decl_xyz"]) == 1
+    assert "unknown declaration: no_such_decl_xyz" in capsys.readouterr().err
+
+
+def test_inspect_axioms_with_axiom_in_environment(monkeypatch, capsys):
+    """An axiom-bearing declaration reports the axiom footprint."""
+    from pylean import api
+    from pylean.kernel import AxiomDecl, Sort, TypeChecker, level_zero
+
+    env = api.reset_environment()
+    axiom = AxiomDecl("some_axiom", (), Sort(level_zero()), "for tests")
+    TypeChecker(env).check_declaration(axiom)
+    env.add(axiom)
+    monkeypatch.setattr(api, "_DEFAULT_ENV", env)
+
+    assert main(["inspect-axioms", "some_axiom"]) == 0
+    out = capsys.readouterr().out
+    assert "axiom footprint of some_axiom:" in out
+    assert "  some_axiom" in out
+
+
+# ---------------------------------------------------------------------------
+# search
+# ---------------------------------------------------------------------------
+
+
+def test_search_finds_single_match(capsys):
+    assert main(["search", "add_zero"]) == 0
+    assert capsys.readouterr().out == "add_zero\n(1 match(es))\n"
+
+
+def test_search_is_case_insensitive(capsys):
+    assert main(["search", "ADD_ZERO"]) == 0
+    assert capsys.readouterr().out == "add_zero\n(1 match(es))\n"
+
+
+def test_search_without_match(capsys):
+    assert main(["search", "zzz_definitely_absent"]) == 0
+    assert capsys.readouterr().out == "(0 match(es))\n"
+
+
+def test_search_lists_all_matches(capsys):
+    """The substring search matches anywhere in the declaration name."""
+    assert main(["search", "mul"]) == 0
+    out = capsys.readouterr().out
+    for expected in ("Nat.mul", "mul_zero", "mul_succ", "zero_mul",
+                     "succ_mul", "mul_comm"):
+        assert expected in out
+    assert out.strip().endswith("(6 match(es))")
+
+
+# ---------------------------------------------------------------------------
+# normalize
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_addition(capsys):
+    """2 + 3 normalises to five nested successors."""
+    assert main(["normalize", "2 + 3"]) == 0
+    assert capsys.readouterr().out.strip() == (
+        "(Nat.succ (Nat.succ (Nat.succ (Nat.succ (Nat.succ Nat.zero)))))"
+    )
+
+
+def test_normalize_multiplication(capsys):
+    assert main(["normalize", "2 * 3"]) == 0
+    out = capsys.readouterr().out.strip()
+    assert out.count("Nat.succ") == 6
+    assert out.endswith("Nat.zero)" * 1) or "Nat.zero" in out
+
+
+def test_normalize_zero_and_nat_zero_token(capsys):
+    assert main(["normalize", "0"]) == 0
+    assert capsys.readouterr().out.strip() == "Nat.zero"
+    assert main(["normalize", "Nat.zero"]) == 0
+    assert capsys.readouterr().out.strip() == "Nat.zero"
+
+
+def test_normalize_mixed_tokens(capsys):
+    """Nat.zero tokens mix freely with numerals and operators."""
+    assert main(["normalize", "Nat.zero + 2"]) == 0
+    out = capsys.readouterr().out.strip()
+    assert out == "(Nat.succ (Nat.succ Nat.zero))"
+
+
+def test_normalize_unparsable_expression(capsys):
+    """Expressions with no recognisable terms are rejected."""
+    for expression in ("hello", "+", "* *", ""):
+        assert main(["normalize", expression]) == 1
+        assert "could not parse the expression" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# verify-program / report
+# ---------------------------------------------------------------------------
+
+
+def test_verify_program_verified_contract(tmp_path, capsys):
+    path = _write(tmp_path, "good_contract.py", GOOD_CONTRACT_MODULE)
+    assert main(["verify-program", path]) == 0
+    out = capsys.readouterr().out
+    assert "Verification Report" in out
+    assert "Function: increment" in out
+    assert "[VERIFIED]" in out
+    assert "Result:  VERIFIED" in out
+
+
+def test_verify_program_failed_contract(tmp_path, capsys):
+    path = _write(tmp_path, "bad_contract.py", FAILING_CONTRACT_MODULE)
+    assert main(["verify-program", path]) == 1
+    out = capsys.readouterr().out
+    assert "[FAILED]" in out
+    assert "Result:  FAILED" in out
+
+
+def test_verify_program_without_contracts(tmp_path, capsys):
+    path = _write(tmp_path, "no_contracts.py", GOOD_MODULE)
+    assert main(["verify-program", path]) == 0
+    assert "no @contract functions found" in capsys.readouterr().out
+
+
+def test_verify_program_load_error(tmp_path, capsys):
+    missing = str(tmp_path / "missing_contract.py")
+    assert main(["verify-program", missing]) == 1
+    err = capsys.readouterr().err
+    assert "ERROR loading" in err
+
+
+def test_verify_program_verification_error(tmp_path, capsys):
+    """A contract whose body cannot be translated reports the failure."""
+    path = _write(tmp_path, "broken_contract.py", BROKEN_CONTRACT_MODULE)
+    assert main(["verify-program", path]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("ERROR verifying loopy: ")
+
+
+def test_report_json_output(tmp_path, capsys):
+    path = _write(tmp_path, "json_contract.py", GOOD_CONTRACT_MODULE)
+    assert main(["report", "--json", path]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload) == 1
+    entry = payload[0]
+    assert entry["function"] == "increment"
+    assert entry["verified"] is True
+    assert entry["obligations"][0]["kind"] == "postcondition"
+    assert entry["obligations"][0]["status"] == "VERIFIED"
+    assert "Implies" in entry["obligations"][0]["formula"]
+
+
+def test_report_json_failed_contract(tmp_path, capsys):
+    path = _write(tmp_path, "json_bad_contract.py", FAILING_CONTRACT_MODULE)
+    assert main(["report", "--json", path]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload[0]["verified"] is False
+    assert payload[0]["obligations"][0]["status"] == "FAILED"
+
+
+def test_report_text_mode_renders_report(tmp_path, capsys):
+    """Without --json the report command renders the human-readable form."""
+    path = _write(tmp_path, "text_contract.py", GOOD_CONTRACT_MODULE)
+    assert main(["report", path]) == 0
+    out = capsys.readouterr().out
+    assert "Verification Report" in out
+    assert "Result:  VERIFIED" in out
+
+
+def test_report_without_contracts(tmp_path, capsys):
+    path = _write(tmp_path, "report_no_contracts.py", NO_DECL_MODULE)
+    assert main(["report", path]) == 0
+    assert "no @contract functions found" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# interactive
+# ---------------------------------------------------------------------------
+
+
+def _feed_input(monkeypatch, *lines):
+    """Replace builtins.input with a scripted source of lines."""
+    feed = iter(lines)
+
+    def fake_input(prompt=""):
+        return next(feed)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+
+
+def _feed_eof(monkeypatch):
+    def fake_input(prompt=""):
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", fake_input)
+
+
+def test_interactive_eof_exits_zero(monkeypatch, capsys):
+    _feed_eof(monkeypatch)
+    assert main(["interactive"]) == 0
+    out = capsys.readouterr().out
+    assert "PyLean Interactive Theorem Prover" in out
+    assert "Goal 1:" in out
+
+
+def test_interactive_quit_aborts(monkeypatch, capsys):
+    _feed_input(monkeypatch, "q")
+    assert main(["interactive"]) == 1
+    out = capsys.readouterr().out
+    assert "Session aborted." in out
+
+
+def test_interactive_completes_default_theorem(monkeypatch, capsys):
+    """The default add_zero statement is provable through the CLI."""
+    _feed_input(monkeypatch, "intro n", "induction n", "simp")
+    assert main(["interactive"]) == 0
+    out = capsys.readouterr().out
+    assert "theorem add_zero:" in out
+    assert "Kernel verification: SUCCESS." in out
+
+
+def test_interactive_continues_after_failing_tactic(monkeypatch, capsys):
+    """A failed tactic prints an error and the session keeps going."""
+    _feed_input(monkeypatch, "intro n", "intro n", "rfl", "q")
+    assert main(["interactive"]) == 1
+    out = capsys.readouterr().out
+    assert "error:" in out
+    assert "Kernel verification: FAILED" not in out
+    assert "Session aborted." in out
+
+
+def test_interactive_with_file_continues_last_theorem(monkeypatch, tmp_path,
+                                                      capsys):
+    """With a file argument the session resumes the last proven theorem."""
+    path = _write(tmp_path, "resume_mod.py", GOOD_MODULE)
+    _feed_input(monkeypatch, "intro n", "rfl")
+    assert main(["interactive", path]) == 0
+    out = capsys.readouterr().out
+    assert "theorem my_refl:" in out
+    assert "Kernel verification: SUCCESS." in out

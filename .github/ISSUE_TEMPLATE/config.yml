@@ -1,0 +1,14 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://github.com/jymchng/pylean/tree/main/docs
+    about: Architecture, design, CLI reference, FAQ, glossary and roadmap.
+  - name: Support guide
+    url: https://github.com/jymchng/pylean/blob/main/SUPPORT.md
+    about: What to include in a report and where to ask for help.
+  - name: Security policy
+    url: https://github.com/jymchng/pylean/blob/main/SECURITY.md
+    about: How to report a soundness or security issue privately.
+  - name: Code of conduct
+    url: https://github.com/jymchng/pylean/blob/main/CODE_OF_CONDUCT.md
+    about: "Community expectations and the [conduct] reporting route."

@@ -1,0 +1,338 @@
+"""Unit tests for pylean.verification.weakest_precondition.
+
+Builds statements of the small imperative language directly and checks
+``wp`` results (including the side obligations generated for loops and
+assertions), the safety-obligation collector, and the error paths.
+"""
+
+import pytest
+
+from pylean.verification import semantics as S
+from pylean.verification.semantics import (
+    And,
+    BoolVal,
+    Eq,
+    FloorDiv,
+    Implies,
+    IntVal,
+    Le,
+    ListElem,
+    ListLen,
+    Lt,
+    Mod,
+    Not,
+    Or,
+    Var,
+)
+from pylean.verification.weakest_precondition import (
+    Add,
+    Assert,
+    Assign,
+    AugAssign,
+    Fail,
+    If,
+    Return,
+    Sub,
+    While,
+    Add_of,
+    safety_obligations,
+    wp,
+)
+
+Q = Var("Q")  # a generic postcondition variable
+
+
+# ---------------------------------------------------------------------------
+# wp for simple statements
+# ---------------------------------------------------------------------------
+
+class TestWpSimpleStatements:
+    def test_empty_statement_list_returns_postcondition(self):
+        assert wp([], Q) == (Q, [])
+
+    def test_assignment_substitutes_into_postcondition(self):
+        result, obligations = wp([Assign("x", IntVal(3))], Var("x"))
+        assert result == IntVal(3)
+        assert obligations == []
+
+    def test_assignment_of_expression(self):
+        stmt = Assign("x", Add(Var("x"), IntVal(1)))
+        result, _ = wp([stmt], Eq(Var("x"), IntVal(1)))
+        # single-pass substitution: the x inside x+1 is not replaced
+        assert result == Eq(Add(Var("x"), IntVal(1)), IntVal(1))
+
+    def test_two_assignments_compose_right_to_left(self):
+        stmts = [Assign("x", IntVal(1)), Assign("y", Var("x"))]
+        post = And(Eq(Var("x"), IntVal(1)), Eq(Var("y"), IntVal(1)))
+        result, _ = wp(stmts, post)
+        assert result == BoolVal(True)
+
+    def test_augassign_all_operators(self):
+        post = Eq(Var("x"), IntVal(2))
+        cases = [
+            (AugAssign("x", "+", IntVal(1)), Eq(Add(Var("x"), IntVal(1)), IntVal(2))),
+            (AugAssign("x", "-", IntVal(1)), Eq(Sub(Var("x"), IntVal(1)), IntVal(2))),
+            (AugAssign("x", "*", IntVal(2)), Eq(Var("x") * IntVal(2), IntVal(2))),
+            (AugAssign("x", "//", IntVal(2)), Eq(FloorDiv(Var("x"), IntVal(2)), IntVal(2))),
+            (AugAssign("x", "%", IntVal(3)), Eq(Mod(Var("x"), IntVal(3)), IntVal(2))),
+        ]
+        for stmt, expected in cases:
+            result, obligations = wp([stmt], post)
+            assert result == expected
+            assert obligations == []
+
+    def test_if_branches(self):
+        stmt = If(
+            Var("c"),
+            [Assign("x", IntVal(1))],
+            [Assign("x", IntVal(2))],
+        )
+        result, _ = wp([stmt], Eq(Var("x"), IntVal(1)))
+        expected = Or(
+            Implies(Var("c"), BoolVal(True)),          # then-branch proves it
+            Implies(Not(Var("c")), BoolVal(False)),    # else-branch breaks it
+        )
+        assert result == expected
+
+    def test_if_with_empty_else_uses_postcondition(self):
+        stmt = If(Var("c"), [Assign("x", IntVal(1))], [])
+        result, _ = wp([stmt], Eq(Var("x"), IntVal(1)))
+        expected = Or(
+            Implies(Var("c"), BoolVal(True)),
+            Implies(Not(Var("c")), Eq(Var("x"), IntVal(1))),
+        )
+        assert result == expected
+
+    def test_return_substitutes_result_variable(self):
+        result, _ = wp([Return(Add(Var("x"), IntVal(1)))],
+                       Eq(Var("__result__"), IntVal(2)))
+        assert result == Eq(Add(Var("x"), IntVal(1)), IntVal(2))
+
+    def test_assert_conjoins_condition(self):
+        result, obligations = wp([Assert(Var("p"), "boom")], Q)
+        assert result == And(Var("p"), Q)
+        assert obligations == [("assertion boom", Implies(BoolVal(True), Var("p")))]
+
+    def test_assert_without_message_keeps_empty_label(self):
+        _, obligations = wp([Assert(Var("p"))], Q)
+        assert obligations[0][0] == "assertion "
+
+    def test_fail_reports_an_unprovable_obligation(self):
+        result, obligations = wp([Fail("no for loops")], Q)
+        assert result == Q
+        assert obligations == [("unsupported construct", BoolVal(False))]
+
+    def test_unknown_statement_raises_type_error(self):
+        with pytest.raises(TypeError, match="unknown statement"):
+            wp([42], Q)
+
+
+# ---------------------------------------------------------------------------
+# wp for while loops
+# ---------------------------------------------------------------------------
+
+class TestWpWhile:
+    def test_loop_weakest_precondition_shape(self):
+        """wp of a loop is  I and (not cond -> Q)."""
+        loop = While(Var("b"), [Assign("x", IntVal(0))],
+                     invariant=Eq(Var("x"), IntVal(0)))
+        result, _ = wp([loop], Q)
+        assert result == And(Eq(Var("x"), IntVal(0)),
+                             Implies(Not(Var("b")), Q))
+
+    def test_invariant_preservation_obligation(self):
+        """I and cond must imply wp(body, I); here the body trivially
+        re-establishes the invariant, so the obligation is True."""
+        loop = While(Var("b"), [Assign("x", IntVal(0))],
+                     invariant=Eq(Var("x"), IntVal(0)))
+        _, obligations = wp([loop], Q)
+        assert [kind for kind, _ in obligations] == ["loop invariant preservation"]
+        assert obligations[0][1] == Implies(
+            And(Eq(Var("x"), IntVal(0)), Var("b")), BoolVal(True))
+
+    def test_no_variant_means_no_termination_obligation(self):
+        loop = While(Var("b"), [Assign("x", IntVal(0))],
+                     invariant=Eq(Var("x"), IntVal(0)))
+        _, obligations = wp([loop], Q)
+        assert all(kind != "termination variant" for kind, _ in obligations)
+
+    def test_variant_obligation_structure(self):
+        """With a variant, an obligation  I and cond -> (0 <= v and v < v')
+        is generated; assigned variables self-map, so v' stays symbolic."""
+        loop = While(
+            Var("b"),
+            [Assign("n", Sub(Var("n"), IntVal(1)))],
+            invariant=Var("I"),
+            variant=Var("n"),
+        )
+        _, obligations = wp([loop], Q)
+        kinds = [kind for kind, _ in obligations]
+        assert kinds == ["loop invariant preservation", "termination variant"]
+        decrease = obligations[1][1]
+        assert decrease == Implies(
+            And(Var("I"), Var("b")),
+            And(Le(IntVal(0), Var("n")), Lt(Var("n"), Var("n"))))
+
+    def test_variant_read_only_recurses_into_if_bodies(self):
+        """_read_only must collect assignments nested inside If branches."""
+        loop = While(
+            Var("b"),
+            [If(Var("c"), [Assign("k", IntVal(1))], [Assign("k", IntVal(2))])],
+            invariant=Var("I"),
+            variant=Var("k"),
+        )
+        _, obligations = wp([loop], Q)
+        decrease = obligations[1][1]
+        assert decrease == Implies(
+            And(Var("I"), Var("b")),
+            And(Le(IntVal(0), Var("k")), Lt(Var("k"), Var("k"))))
+
+    def test_variant_read_only_recurses_into_nested_whiles(self):
+        loop = While(
+            Var("b"),
+            [While(Var("b2"), [Assign("j", IntVal(0))], invariant=Var("I2"))],
+            invariant=Var("I"),
+            variant=Var("j"),
+        )
+        _, obligations = wp([loop], Q)
+        decrease = obligations[-1][1]
+        assert decrease == Implies(
+            And(Var("I"), Var("b")),
+            And(Le(IntVal(0), Var("j")), Lt(Var("j"), Var("j"))))
+
+    def test_nested_loops_compose(self):
+        inner = While(Var("b2"), [Assign("x", IntVal(0))], invariant=Var("I2"))
+        outer = While(Var("b"), [inner], invariant=Var("I"))
+        result, obligations = wp([outer], Q)
+        assert result == And(Var("I"), Implies(Not(Var("b")), Q))
+        kinds = [kind for kind, _ in obligations]
+        assert kinds.count("loop invariant preservation") == 2
+
+    def test_add_of_helper(self):
+        """Add_of wraps Sym operands in an Add node and passes others
+        through (used by the '+' branch of AugAssign)."""
+        assert Add_of(Var("x"), IntVal(1)) == Add(Var("x"), IntVal(1))
+        assert Add_of(42, Var("x")) == 42
+
+
+# ---------------------------------------------------------------------------
+# safety obligations
+# ---------------------------------------------------------------------------
+
+class TestSafetyObligations:
+    def test_no_obligations_for_safe_program(self):
+        stmts = [Assign("x", Add(Var("x"), IntVal(1))), Return(Var("x"))]
+        assert safety_obligations(stmts) == []
+
+    def test_floordiv_by_variable_needs_nonzero_guard(self):
+        stmts = [Assign("r", FloorDiv(Var("x"), Var("y")))]
+        obligations = safety_obligations(stmts)
+        assert obligations == [("division safety",
+                                Implies(BoolVal(True), Not(Eq(Var("y"), IntVal(0)))))]
+
+    def test_mod_by_variable_needs_nonzero_guard(self):
+        stmts = [Assign("r", Mod(Var("x"), Var("y")))]
+        obligations = safety_obligations(stmts)
+        assert obligations[0][0] == "division safety"
+
+    def test_nonzero_constant_divisor_is_safe(self):
+        stmts = [Assign("r", FloorDiv(Var("x"), IntVal(7)))]
+        assert safety_obligations(stmts) == []
+
+    def test_zero_constant_divisor_still_needs_guard(self):
+        stmts = [Assign("r", FloorDiv(Var("x"), IntVal(0)))]
+        obligations = safety_obligations(stmts)
+        assert len(obligations) == 1
+        assert obligations[0][0] == "division safety"
+
+    def test_augassign_division_checked(self):
+        stmts = [AugAssign("x", "//", Var("y"))]
+        obligations = safety_obligations(stmts)
+        assert obligations == [("division safety",
+                                Implies(BoolVal(True), Not(Eq(Var("y"), IntVal(0)))))]
+
+    def test_augassign_mod_checked(self):
+        stmts = [AugAssign("x", "%", Var("y"))]
+        assert [k for k, _ in safety_obligations(stmts)] == ["division safety"]
+
+    def test_augassign_plus_needs_no_guard(self):
+        assert safety_obligations([AugAssign("x", "+", Var("y"))]) == []
+        assert safety_obligations([AugAssign("x", "*", Var("y"))]) == []
+
+    def test_index_bounds_obligation(self):
+        stmts = [Assign("v", ListElem("xs", Var("i")))]
+        obligations = safety_obligations(stmts)
+        assert obligations == [("index bounds",
+                                Implies(BoolVal(True),
+                                        And(Le(IntVal(0), Var("i")),
+                                            Lt(Var("i"), ListLen("xs")))))]
+
+    def test_division_and_index_collected_in_order(self):
+        stmts = [Assign("r", FloorDiv(ListElem("xs", Var("i")), Var("y")))]
+        assert [k for k, _ in safety_obligations(stmts)] == [
+            "division safety", "index bounds"]
+
+    def test_nested_index_expression_recurse(self):
+        stmts = [Assign("v", ListElem("xs", ListElem("ys", Var("j"))))]
+        obligations = safety_obligations(stmts)
+        assert [k for k, _ in obligations] == ["index bounds", "index bounds"]
+        # the outer obligation guards the inner list element as the index:
+        #   Implies(True, And(Le(0, idx), Lt(idx, len(xs))))
+        guard = obligations[0][1].right
+        assert guard.left.right == ListElem("ys", Var("j"))
+        assert guard.right.left == ListElem("ys", Var("j"))
+        assert guard.right.right == ListLen("xs")
+
+    def test_arithmetic_recursion_into_operands(self):
+        stmts = [Assign("v", Add(ListElem("xs", Var("i")), IntVal(1)))]
+        assert [k for k, _ in safety_obligations(stmts)] == ["index bounds"]
+
+    def test_unary_recursion(self):
+        stmts = [Assign("v", S.Neg(ListElem("xs", Var("i"))))]
+        assert [k for k, _ in safety_obligations(stmts)] == ["index bounds"]
+
+    def test_nested_division_in_divisor(self):
+        stmts = [Assign("r", FloorDiv(Var("x"), FloorDiv(Var("y"), IntVal(2))))]
+        obligations = safety_obligations(stmts)
+        assert len(obligations) == 1
+        assert obligations[0][1] == Implies(
+            BoolVal(True), Not(Eq(FloorDiv(Var("y"), IntVal(2)), IntVal(0))))
+
+    def test_if_guards_then_branch(self):
+        stmts = [If(Var("c"), [Assign("v", ListElem("xs", Var("i")))], [])]
+        obligations = safety_obligations(stmts)
+        assert obligations[0][1] == Implies(
+            Var("c"), And(Le(IntVal(0), Var("i")), Lt(Var("i"), ListLen("xs"))))
+
+    def test_if_guards_else_branch_with_negated_condition(self):
+        stmts = [If(Var("c"), [], [Assign("v", ListElem("xs", Var("i")))])]
+        obligations = safety_obligations(stmts)
+        assert obligations[0][1].left == Not(Var("c"))
+
+    def test_while_guards_body_with_invariant_and_condition(self):
+        stmts = [While(Var("b"), [Assign("v", ListElem("xs", Var("i")))],
+                       invariant=Var("I"))]
+        obligations = safety_obligations(stmts)
+        assert obligations[0][1].left == And(Var("I"), Var("b"))
+
+    def test_assert_is_skipped(self):
+        assert safety_obligations([Assert(Var("p"))]) == []
+
+    def test_return_value_is_checked(self):
+        stmts = [Return(ListElem("xs", Var("i")))]
+        assert [k for k, _ in safety_obligations(stmts)] == ["index bounds"]
+
+    def test_fail_is_ignored(self):
+        """Fail has no branch in the safety walker and is skipped."""
+        assert safety_obligations([Fail("unsupported")]) == []
+
+    def test_branching_program_uses_narrowed_guards(self):
+        stmts = [
+            If(Var("c"),
+               [Assign("v", ListElem("xs", Var("i")))],
+               [Assign("w", FloorDiv(Var("a"), Var("b")))]),
+        ]
+        obligations = safety_obligations(stmts)
+        assert [k for k, _ in obligations] == ["index bounds", "division safety"]
+        assert obligations[0][1].left == Var("c")
+        assert obligations[1][1].left == Not(Var("c"))

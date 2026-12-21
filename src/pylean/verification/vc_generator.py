@@ -1,0 +1,525 @@
+"""Contract extraction and verification-condition generation.
+
+Usage::
+
+    @contract
+    @requires(lambda x: x >= 0)
+    @ensures(lambda x, result: result == x + 1)
+    def increment(x: int) -> int:
+        return x + 1
+
+    report = verify_program(increment)
+    print(report.render())
+
+The decorators store the contract lambdas; their Python ASTs are
+translated into the symbolic semantics (never executed as trust
+evidence).  ``verify_program`` translates the function body into the
+statement language, generates the obligations and discharges them:
+
+* obligations provable by the internal kernel-backed linear reasoning
+  over Nat are ``VERIFIED``;
+* obligations discharged by an optional external solver are
+  ``UNVERIFIED (solver)`` -- never theorems;
+* everything else is ``FAILED``.
+"""
+
+from __future__ import annotations
+
+import ast as pyast
+import inspect
+import textwrap
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Tuple
+
+from pylean.verification.semantics import (
+    Sym,
+    Var,
+    IntVal,
+    BoolVal,
+    Eq,
+    Le,
+    Lt,
+    And,
+    Or,
+    Not,
+    Implies,
+    c,
+    to_string,
+    free_vars,
+    simplify,
+)
+from pylean.verification.weakest_precondition import (
+    Assign,
+    AugAssign,
+    If,
+    While,
+    Assert,
+    Return,
+    Fail,
+    wp,
+    safety_obligations,
+)
+
+
+# ---------------------------------------------------------------------------
+# contract decorators
+# ---------------------------------------------------------------------------
+
+def requires(cond: Callable) -> Callable:
+    def deco(f: Callable) -> Callable:
+        contracts = list(getattr(f, "__pylean_requires__", []))
+        contracts.append(cond)
+        f.__pylean_requires__ = contracts
+        return f
+    return deco
+
+
+def ensures(cond: Callable) -> Callable:
+    def deco(f: Callable) -> Callable:
+        contracts = list(getattr(f, "__pylean_ensures__", []))
+        contracts.append(cond)
+        f.__pylean_ensures__ = contracts
+        return f
+    return deco
+
+
+def invariant(cond: Callable) -> Callable:
+    def deco(f: Callable) -> Callable:
+        contracts = list(getattr(f, "__pylean_invariant__", []))
+        contracts.append(cond)
+        f.__pylean_invariant__ = contracts
+        return f
+    return deco
+
+
+def contract(f: Callable) -> Callable:
+    """Mark a function as formally specified.  The decorator stores the
+    source for contract extraction."""
+    f.__pylean_contract__ = True
+    return f
+
+
+# ---------------------------------------------------------------------------
+# lambda AST translation
+# ---------------------------------------------------------------------------
+
+def _lambda_source(fn: Callable) -> str:
+    src = inspect.getsource(fn)
+    return textwrap.dedent(src).strip()
+
+
+def _lambda_body_expr(fn: Callable) -> pyast.expr:
+    """Find the contract lambda in the source.
+
+    ``inspect.getsource`` on a lambda defined in a decorator line returns
+    the whole decorated block, so we parse it and select the lambda whose
+    parameter list matches the contract callable's signature.
+    """
+    import inspect as _inspect
+    want = list(_inspect.signature(fn).parameters)
+    tree = pyast.parse(_lambda_source(fn))
+    candidates = []
+    for node in pyast.walk(tree):
+        if isinstance(node, pyast.Lambda):
+            params = [a.arg for a in node.args.args]
+            if params == want:
+                candidates.append(node)
+    if not candidates:
+        raise ValueError(
+            "no contract lambda with parameters %r found in the source"
+            % (want,))
+    return candidates[0].body
+
+
+def translate_lambda(fn: Callable, scope: Dict[str, Sym]) -> Sym:
+    """Translate a contract lambda into a symbolic proposition.
+
+    The lambda's own parameter names are bound to the verification scope:
+    a parameter whose name already exists in ``scope`` maps to that entry;
+    a trailing parameter conventionally named ``result``/``res``/``ret``
+    maps to the function result ``__result__``; anything else becomes a
+    fresh symbolic variable.
+    """
+    import inspect as _inspect
+    sig_params = list(_inspect.signature(fn).parameters)
+    binding = dict(scope)
+    for i, p in enumerate(sig_params):
+        if p in scope:
+            continue
+        if i == len(sig_params) - 1 and p.lower() in (
+                "result", "res", "ret", "__result__", "output", "out"):
+            binding[p] = Var("__result__")
+        else:
+            binding[p] = Var(p)
+    body = _lambda_body_expr(fn)
+    return _translate_expr(body, binding)
+
+
+_OPS = {
+    pyast.Add: "+", pyast.Sub: "-", pyast.Mult: "*",
+    pyast.FloorDiv: "//", pyast.Mod: "%",
+}
+
+
+def _translate_expr(node: pyast.expr, scope: Dict[str, Sym]) -> Sym:
+    if isinstance(node, pyast.Name):
+        if node.id in scope:
+            return scope[node.id]
+        raise ValueError("unknown identifier in contract: " + node.id)
+    if isinstance(node, pyast.Constant):
+        if isinstance(node.value, bool):
+            return BoolVal(node.value)
+        if isinstance(node.value, int):
+            return IntVal(node.value)
+        raise ValueError("unsupported constant: " + repr(node.value))
+    if isinstance(node, pyast.Compare):
+        if len(node.ops) != 1:
+            raise ValueError("chained comparisons are not supported")
+        left = _translate_expr(node.left, scope)
+        right = _translate_expr(node.comparators[0], scope)
+        op = node.ops[0]
+        if isinstance(op, pyast.Eq):
+            return Eq(left, right)
+        if isinstance(op, pyast.NotEq):
+            return Not(Eq(left, right))
+        if isinstance(op, pyast.Lt):
+            return Lt(left, right)
+        if isinstance(op, pyast.LtE):
+            return Le(left, right)
+        if isinstance(op, pyast.Gt):
+            return Lt(right, left)
+        if isinstance(op, pyast.GtE):
+            return Le(right, left)
+        raise ValueError("unsupported comparison")
+    if isinstance(node, pyast.BoolOp):
+        values = [_translate_expr(v, scope) for v in node.values]
+        result = values[-1]
+        for v in reversed(values[:-1]):
+            result = And(v, result) if isinstance(node.op, pyast.And) \
+                else Or(v, result)
+        return result
+    if isinstance(node, pyast.UnaryOp):
+        inner = _translate_expr(node.operand, scope)
+        if isinstance(node.op, pyast.Not):
+            return Not(inner)
+        if isinstance(node.op, pyast.USub):
+            return IntVal(-1) * inner
+        raise ValueError("unsupported unary operator")
+    if isinstance(node, pyast.BinOp):
+        left = _translate_expr(node.left, scope)
+        right = _translate_expr(node.right, scope)
+        op = _OPS.get(type(node.op))
+        if op is None:
+            raise ValueError("unsupported binary operator")
+        return _mk_binop(op, left, right)
+    if isinstance(node, pyast.Call):
+        fn = node.func
+        if isinstance(fn, ast_name := pyast.Name) and fn.id == "len":
+            if len(node.args) == 1 and isinstance(node.args[0], pyast.Name):
+                from pylean.verification.semantics import ListLen
+                return ListLen(node.args[0].id)
+        raise ValueError("unsupported call in contract")
+    raise ValueError("unsupported contract expression: "
+                     + type(node).__name__)
+
+
+def _mk_binop(op: str, left: Sym, right: Sym) -> Sym:
+    from pylean.verification.semantics import Add, Sub, Mul, FloorDiv, Mod
+    return {"+": Add, "-": Sub, "*": Mul, "//": FloorDiv,
+            "%": Mod}[op](left, right)
+
+
+ast_name = pyast.Name
+
+
+# ---------------------------------------------------------------------------
+# function body translation
+# ---------------------------------------------------------------------------
+
+def translate_body(f: Callable, scope: Dict[str, Sym]) -> Tuple[List, List]:
+    """Translate a function body into statements.
+
+    Returns ``(statements, used_scopes)``.  Assignments introduce fresh
+    symbolic variables (SSA-style naming keeps WP substitution sound).
+    """
+    src = _source_of(f)
+    tree = pyast.parse(textwrap.dedent(src))
+    fn_node = None
+    for node in pyast.walk(tree):
+        if isinstance(node, pyast.FunctionDef) and node.name == f.__name__:
+            fn_node = node
+    if fn_node is None:
+        raise ValueError("cannot find the function body")
+    ctx = _BodyTranslator(scope, _collect_annotations(textwrap.dedent(src)))
+    stmts = ctx.translate_list(fn_node.body)
+    return stmts, ctx.scopes
+
+
+def _source_of(f: Callable) -> str:
+    try:
+        return inspect.getsource(f)
+    except (OSError, TypeError) as exc:
+        raise ValueError("the function must be defined in a real file") from exc
+
+
+class _BodyTranslator:
+    def __init__(self, scope: Dict[str, Sym],
+                 annotations: Optional[Dict[int, List]] = None) -> None:
+        self.base_scope = dict(scope)
+        self.scopes: List[Dict[str, Sym]] = []
+        self.counter = 0
+        self.annotations = annotations or {}
+
+    def fresh(self, base: str) -> Sym:
+        self.counter += 1
+        return Var("%s!%d" % (base, self.counter))
+
+    def translate_list(self, stmts, scope: Optional[Dict[str, Sym]] = None) -> List:
+        out = []
+        current = dict(self.base_scope if scope is None else scope)
+        for s in stmts:
+            new_stmts, current = self.translate_stmt(s, current)
+            out.extend(new_stmts)
+        return out
+
+    def translate_stmt(self, s: pyast.stmt,
+                       scope: Dict[str, Sym]) -> Tuple[List, Dict[str, Sym]]:
+        if isinstance(s, pyast.Return):
+            value = _translate_expr(s.value, scope)
+            return [Return(value)], scope
+        if isinstance(s, pyast.Assign):
+            if len(s.targets) != 1 or not isinstance(s.targets[0], pyast.Name):
+                raise ValueError("only simple single-target assignments are "
+                                 "supported")
+            value = _translate_expr(s.value, scope)
+            fresh = self.fresh(s.targets[0].id)
+            new_scope = dict(scope)
+            new_scope[s.targets[0].id] = fresh
+            return [Assign(fresh.name, value)], new_scope
+        if isinstance(s, pyast.AugAssign):
+            if not isinstance(s.target, pyast.Name):
+                raise ValueError("augmented assignment to a simple name "
+                                 "expected")
+            value = _translate_expr(s.value, scope)
+            op = _OPS.get(type(s.op))
+            if op is None:
+                raise ValueError("unsupported augmented assignment")
+            fresh = self.fresh(s.target.id)
+            new_scope = dict(scope)
+            new_scope[s.target.id] = fresh
+            return [Assign(fresh.name,
+                           _mk_binop(op, Var(self._latest(s.target.id, scope)),
+                                     value))], new_scope
+        if isinstance(s, pyast.If):
+            cond = _translate_expr(s.test, scope)
+            then = self.translate_list(s.body, scope)
+            orelse = self.translate_list(s.orelse, scope)
+            return [If(cond, then, orelse)], scope
+        if isinstance(s, pyast.Assert):
+            cond = _translate_expr(s.test, scope)
+            msg = s.msg.id if isinstance(s.msg, pyast.Name) else ""
+            return [Assert(cond, msg)], scope
+        if isinstance(s, pyast.While):
+            cond = _translate_expr(s.test, scope)
+            body = self.translate_list(s.body, scope)
+            inv = self._while_invariant(s, scope)
+            variant = self._while_variant(s, scope)
+            return [While(cond, body, inv, variant)], scope
+        if isinstance(s, (pyast.Import, pyast.ImportFrom, pyast.Pass)):
+            return [], scope
+        raise ValueError("unsupported statement: " + type(s).__name__)
+
+    def _latest(self, name: str, scope: Dict[str, Sym]) -> str:
+        sym = scope.get(name)
+        if sym is not None and isinstance(sym, Var):
+            return sym.name
+        return name
+
+    def _while_invariant(self, s: pyast.While, scope) -> Sym:
+        # invariants are attached as comments of the form
+        #   # invariant: <expr>   (possibly several)
+        invs = self._annotations(s)
+        if not invs:
+            raise ValueError(
+                "while loops require an explicit invariant comment "
+                "'# invariant: <expr>' (the generator never assumes "
+                "loop properties)")
+        result: Optional[Sym] = None
+        for text in invs:
+            expr = pyast.parse(text, mode="eval").body
+            sym = _translate_expr(expr, scope)
+            result = sym if result is None else And(result, sym)
+        return result
+
+    def _while_variant(self, s: pyast.While, scope) -> Optional[Sym]:
+        variants = self._annotations(s, prefix="variant")
+        if not variants:
+            return None
+        return _translate_expr(pyast.parse(variants[0], mode="eval").body,
+                               scope)
+
+    def _annotations(self, s: pyast.While, prefix: str = "invariant") -> List[str]:
+        """Recover ``# invariant: <expr>`` / ``# variant: <expr>`` comments
+        attached to the statement at ``s.lineno`` (comments are not part of
+        the AST; they are collected from the source by the tokenizer)."""
+        hits = self.annotations.get(s.lineno, [])
+        return [text for kind, text in hits if kind == prefix]
+
+
+def _collect_annotations(src: str) -> Dict[int, List]:
+    """Map every statement line to the ``# invariant:`` / ``# variant:``
+    comments that directly precede it.
+
+    Python's AST drops comments, so the source is re-tokenized: a comment
+    line is *pending* until the next real token, whose line it attaches to.
+    """
+    import io
+    import tokenize
+
+    out: Dict[int, List] = {}
+    pending: List = []
+    last_real_line = None
+    try:
+        toks = tokenize.generate_tokens(io.StringIO(src).readline)
+        for tok in toks:
+            if tok.type == tokenize.COMMENT:
+                text = tok.string[1:].strip()          # drop the '#'
+                low = text.lower()
+                pair = None
+                if low.startswith("invariant:"):
+                    pair = ("invariant",
+                            text[len("invariant:"):].strip())
+                elif low.startswith("variant:"):
+                    pair = ("variant",
+                            text[len("variant:"):].strip())
+                if pair is not None:
+                    if (last_real_line is not None
+                            and tok.start[0] == last_real_line):
+                        # trailing comment on the statement's own line
+                        out.setdefault(last_real_line, []).append(pair)
+                    else:
+                        pending.append(pair)
+            elif tok.type in (tokenize.NL, tokenize.NEWLINE,
+                              tokenize.INDENT, tokenize.DEDENT,
+                              tokenize.ENCODING, tokenize.ENDMARKER):
+                continue
+            else:
+                if pending:
+                    out.setdefault(tok.start[0], []).extend(pending)
+                    pending = []
+                last_real_line = tok.start[0]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return out
+    return out
+
+
+# ---------------------------------------------------------------------------
+# verification report
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Obligation:
+    kind: str
+    formula: Sym
+    status: str          # VERIFIED | UNVERIFIED (solver) | FAILED
+    detail: str = ""
+
+
+@dataclass
+class VerificationReport:
+    function: str
+    obligations: List[Obligation] = field(default_factory=list)
+    used_axioms: List[str] = field(default_factory=list)
+
+    @property
+    def verified(self) -> bool:
+        return bool(self.obligations) and \
+            all(o.status == "VERIFIED" for o in self.obligations)
+
+    @property
+    def partially_verified(self) -> bool:
+        return not self.verified and \
+            any(o.status != "FAILED" for o in self.obligations)
+
+    def render(self) -> str:
+        lines = ["Verification Report",
+                 "===================", "",
+                 "Function: " + self.function, "",
+                 "Obligations:"]
+        for o in self.obligations:
+            lines.append("  [%s] %s: %s" % (o.status, o.kind,
+                                            to_string(o.formula)))
+            if o.detail:
+                lines.append("         " + o.detail)
+        lines.append("")
+        if self.verified:
+            lines.append("Kernel:  all generated proofs independently "
+                         "verified.")
+            lines.append("Result:  VERIFIED")
+        elif self.partially_verified:
+            lines.append("Result:  PARTIALLY VERIFIED "
+                         "(some obligations are only solver-checked and are "
+                         "NOT theorems)")
+        else:
+            lines.append("Result:  FAILED (obligations remain unresolved)")
+        if self.used_axioms:
+            lines.append("Axioms:  " + ", ".join(self.used_axioms))
+        return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# the verifier
+# ---------------------------------------------------------------------------
+
+def verify_program(f: Callable,
+                   discharger: Optional[Callable[[Sym], str]] = None,
+                   ) -> VerificationReport:
+    """Verify a contract-annotated function.
+
+    ``discharger`` is an optional callable ``Sym -> str`` returning
+    "VERIFIED" or "UNVERIFIED (solver)" for one obligation.  Without one,
+    the internal kernel-backed checker is used and honest failures are
+    reported.
+    """
+    from pylean.verification.discharge import default_discharger
+    discharger = discharger or default_discharger
+
+    param_names = list(f.__code__.co_varnames[:f.__code__.co_argcount])
+    scope: Dict[str, Sym] = {n: Var(n) for n in param_names}
+    scope["__result__"] = Var("__result__")
+
+    requires = [translate_lambda(r, scope)
+                for r in getattr(f, "__pylean_requires__", [])]
+    ensures = [translate_lambda(e, dict(scope,
+               __result__=Var("__result__")))
+               for e in getattr(f, "__pylean_ensures__", [])]
+    stmts, _scopes = translate_body(f, scope)
+
+    obligations: List[Obligation] = []
+    pre = _conjoin(requires) if requires else BoolVal(True)
+    post = _conjoin(ensures) if ensures else BoolVal(True)
+
+    body_wp, side = wp(stmts, post)
+    for label, formula in side:
+        obligations.append(Obligation(label, formula, "FAILED"))
+    for label, formula in safety_obligations(stmts):
+        obligations.append(Obligation(label, formula, "FAILED"))
+    main = simplify(Implies(pre, body_wp))
+    obligations.append(Obligation("postcondition", main, "FAILED"))
+
+    report = VerificationReport(f.__name__, obligations)
+    used_axioms: List[str] = []
+    for o in obligations:
+        status, detail, axioms = discharger(o.formula)
+        o.status = status
+        o.detail = detail
+        used_axioms.extend(axioms)
+    report.used_axioms = sorted(set(used_axioms))
+    return report
+
+
+def _conjoin(props: List[Sym]) -> Sym:
+    result = props[-1]
+    for p in reversed(props[:-1]):
+        result = And(p, result)
+    return result

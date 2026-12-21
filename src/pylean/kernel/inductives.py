@@ -1,0 +1,592 @@
+"""Inductive type declarations.
+
+Implements declaration validation, strictly-positivity checking, the
+Coq/Lean *singleton* rule for large elimination of propositional
+inductives, and recursor (elimination principle) generation.
+
+The inductive's sort is declared explicitly (as in Lean/Coq).  For a
+``Prop``-sorted inductive every constructor field must itself be a proof
+(live in ``Prop``) -- this is what makes the impredicative ``Prop`` sound.
+
+Termination is guaranteed by construction: recursive functions are
+expressed through recursors (see :mod:`pylean.kernel.recursion`), and the
+iota rule only reduces a recursor applied to a constructor application,
+which strictly decreases the size of the major argument.
+"""
+
+from __future__ import annotations
+
+from typing import List, Optional, Tuple
+
+from pylean.kernel.environment import (
+    Environment,
+    InductiveDecl,
+    ConstructorDecl,
+    RecursorDecl,
+)
+from pylean.kernel.expressions import (
+    Expr,
+    Sort,
+    Var,
+    Const,
+    App,
+    Lam,
+    Pi,
+    BinderInfo,
+    app_n,
+    unfold_app,
+)
+from pylean.kernel.universes import (
+    Level,
+    level_zero,
+    level_param,
+    level_is_def_eq,
+    level_max,
+)
+from pylean.kernel.typecheck import TypeChecker, KernelError
+from pylean.kernel.context import LocalContext
+
+
+class PositiveOccurrenceError(KernelError):
+    """A constructor argument contains a negative or nested recursive
+    occurrence."""
+
+
+class _Telescope:
+    """Tracks binder names while building a telescope; provides de Bruijn
+    references (innermost first)."""
+
+    def __init__(self) -> None:
+        self._stack: List[str] = []          # innermost first
+
+    def push(self, name: str) -> None:
+        self._stack.insert(0, name)
+
+    def pop(self) -> None:
+        self._stack.pop(0)
+
+    def ref(self, name: str) -> Var:
+        if name not in self._stack:
+            raise KeyError("binder '" + name + "' is not in scope")
+        return Var(self._stack.index(name))
+
+
+def build_pi(binders: List[Tuple[str, Expr, BinderInfo]], body: Expr) -> Expr:
+    """Build a ``Pi`` telescope: ``binders[i]``'s type lives in the scope of
+    ``binders[:i]``; ``body`` lives in the scope of all binders."""
+    result = body
+    for name, ty, info in reversed(binders):
+        result = Pi(name, ty, result, info)
+    return result
+
+
+def _ctx_of(binders: List[Tuple[str, Expr]]) -> LocalContext:
+    """Build a LocalContext from a telescope (outermost bound last)."""
+    ctx = LocalContext()
+    for name, ty in binders:
+        ctx = ctx.push(name, ty)
+    return ctx
+
+
+# ---------------------------------------------------------------------------
+# entry point
+# ---------------------------------------------------------------------------
+
+def declare_inductive(env: Environment,
+                      name: str,
+                      levels: Tuple[str, ...],
+                      params: List[Tuple[str, Expr]],
+                      indices: List[Tuple[str, Expr]],
+                      ctors: List[Tuple[str, Expr]],
+                      sort: Level,
+                      ) -> InductiveDecl:
+    """Declare an inductive type, validate it, and install the type, its
+    constructors and its recursor into the environment.
+
+    ``params`` / ``indices`` are ``(name, type)`` pairs where each type may
+    refer to previous binders.  ``ctors`` are ``(name, type)`` pairs; the
+    constructor type must be a telescope whose first ``len(params)``
+    binders repeat the inductive parameters and whose result is the
+    inductive applied to the parameters and the indices.  ``sort`` is the
+    universe the type itself lives in (``level_zero`` for ``Prop``).
+    """
+    checker = TypeChecker(env)
+    levels = tuple(levels)
+    num_params = len(params)
+    num_indices = len(indices)
+    self_levels = tuple(level_param(lv) for lv in levels)
+    self_const = Const(name, self_levels)
+    sort = sort.normalize()
+
+    if env.has(name):
+        raise KernelError("duplicate inductive declaration: " + name,
+                          kind="duplicate")
+
+    # -- 1. the parameter/index telescopes must be well formed ----------------
+    acc: List[Tuple[str, Expr]] = []
+    for pname, pty in params:
+        checker.ensure_type(pty, _ctx_of(acc))
+        acc = acc + [(pname, pty)]
+    for iname, ity in indices:
+        checker.ensure_type(ity, _ctx_of(acc))
+        acc = acc + [(iname, ity)]
+
+    is_prop = sort.is_zero()
+
+    # -- 2. the inductive type: Pi params, Pi indices, Sort l ------------------
+    ind_binders: List[Tuple[str, Expr, BinderInfo]] = []
+    for pname, pty in params:
+        ind_binders.append((pname, pty, BinderInfo.IMPLICIT))
+    for iname, ity in indices:
+        ind_binders.append((iname, ity, BinderInfo.IMPLICIT))
+    ind_type = build_pi(ind_binders, Sort(sort))
+
+    ind_decl = InductiveDecl(name, levels, ind_type, num_params, num_indices,
+                             tuple(cname for cname, _ in ctors),
+                             is_prop, False)
+    env.add(ind_decl)       # provisional; large_elim patched after validation
+
+    added = [ind_decl]
+    try:
+        return _finish_inductive(env, checker, name, levels, self_levels,
+                                 params, indices, ctors, sort, is_prop,
+                                 num_params, num_indices, ind_binders,
+                                 ind_type, ind_decl, added)
+    except BaseException:
+        # fail closed: remove every partially installed declaration
+        for d in reversed(added):
+            if env.has(d.name):
+                env.remove(d.name)
+        raise
+
+
+def _finish_inductive(env, checker, name, levels, self_levels,
+                      params, indices, ctors, sort, is_prop,
+                      num_params, num_indices, ind_binders,
+                      ind_type, ind_decl, added):
+    self_const = Const(name, self_levels)
+
+    # -- 3. validate constructors ------------------------------------------------
+    ctor_fields: List[List[Tuple[str, Expr]]] = []
+    ctor_field_sorts: List[List[Level]] = []
+    ctor_recursive: List[Tuple[int, ...]] = []
+    ctor_index_args: List[List[Expr]] = []
+
+    for index, (ctor_name, ctor_ty) in enumerate(ctors):
+        if env.has(ctor_name):
+            raise KernelError("duplicate declaration: " + ctor_name,
+                              kind="duplicate")
+        info = _validate_constructor(
+            checker, name, self_const, levels, params, num_params,
+            num_indices, ctor_name, ctor_ty, is_prop)
+        ctor_fields.append(info["fields"])
+        ctor_field_sorts.append(info["field_sorts"])
+        ctor_recursive.append(info["recursive_fields"])
+        ctor_index_args.append(info["index_args"])
+
+    # -- 4. elimination rule (Coq/Lean singleton rule) ----------------------------
+    if not is_prop:
+        large_elim = True
+    elif len(ctors) == 0:
+        # empty propositions eliminate into anything (ex falso)
+        large_elim = True
+    elif len(ctors) == 1:
+        # singleton rule: the only constructor must have only proof fields
+        large_elim = all(s.is_zero() for s in ctor_field_sorts[0])
+    else:
+        large_elim = False
+
+    ind_decl.large_elim = large_elim
+
+    # -- 5. install constructors ---------------------------------------------------
+    for index, (ctor_name, ctor_ty) in enumerate(ctors):
+        ctor_decl = ConstructorDecl(ctor_name, levels, ctor_ty, name, index,
+                                    ctor_recursive[index])
+        env.add(ctor_decl)
+        added.append(ctor_decl)
+
+    # -- 6. build and install the recursor --------------------------------------------
+    rec_name = name + ".rec"
+    rec_type, rec_levels = _build_recursor_type(
+        name, levels, params, indices, num_params, num_indices,
+        ctors, ctor_fields, ctor_recursive, ctor_index_args,
+        is_prop, large_elim)
+    num_min_args = num_params + 1 + len(ctors) + num_indices
+    env.add(RecursorDecl(rec_name, rec_levels, rec_type, name,
+                         num_params, num_indices, 1, num_min_args,
+                         len(ctors)))
+
+    # -- 7. the recursor type must itself be well typed ---------------------------
+    checker.ensure_type(rec_type)
+
+    return ind_decl
+
+
+def declare_empty(env: Environment, name: str = "Empty",
+                  sort: Optional[Level] = None) -> InductiveDecl:
+    """Declare an empty (zero-constructor) type: ``False`` in Prop or an
+    empty data type otherwise."""
+    return declare_inductive(env, name, (), [], [], [],
+                             sort if sort is not None else level_zero())
+
+
+# ---------------------------------------------------------------------------
+# constructor validation
+# ---------------------------------------------------------------------------
+
+def _validate_constructor(checker: TypeChecker,
+                          ind_name: str,
+                          self_const: Const,
+                          levels: Tuple[str, ...],
+                          params: List[Tuple[str, Expr]],
+                          num_params: int,
+                          num_indices: int,
+                          ctor_name: str,
+                          ctor_ty: Expr,
+                          is_prop: bool,
+                          ) -> dict:
+    """Validate one constructor type; returns field/level information."""
+    # (a) the constructor type must be a well-formed type
+    inferred = checker.infer(ctor_ty)
+    inferred_w = checker.whnf(inferred)
+    if not isinstance(inferred_w, Sort):
+        raise KernelError(
+            "constructor %s must be a type; its type is %s"
+            % (ctor_name, inferred_w.to_string()),
+            kind="not-a-type", expr=ctor_ty)
+
+    # (b) walk the telescope: first num_params binders must repeat the
+    #     parameters, the rest are the fields
+    fields: List[Tuple[str, Expr]] = []
+    field_sorts: List[Level] = []
+    ty = ctor_ty
+    seen_binders: List[Tuple[str, Expr]] = []
+    for i in range(num_params):
+        if not isinstance(ty, Pi):
+            raise KernelError(
+                "constructor %s must start with the %d parameter binders of %s"
+                % (ctor_name, num_params, ind_name),
+                kind="declaration", expr=ctor_ty)
+        if not checker.is_def_eq(ty.domain, params[i][1]):
+            raise KernelError(
+                "constructor %s parameter %d does not match the inductive "
+                "parameter" % (ctor_name, i),
+                kind="type", expr=ctor_ty,
+                expected=params[i][1], actual=ty.domain)
+        seen_binders.append((ty.name, ty.domain))
+        ty = ty.codomain
+    while isinstance(ty, Pi):
+        sort_of_field = checker.ensure_type(ty.domain, _ctx_of(seen_binders))
+        field_sorts.append(sort_of_field)
+        fields.append((ty.name, ty.domain))
+        seen_binders.append((ty.name, ty.domain))
+        ty = ty.codomain
+
+    # NOTE: a Prop-sorted inductive MAY have non-proof fields (e.g. the
+    # witness of ``Exists``); soundness is preserved by the elimination
+    # restriction -- such types only eliminate into Prop unless they pass
+    # the singleton rule checked below.
+
+    # (c) the result must be the inductive applied to params (+ indices)
+    head, args = unfold_app(ty)
+    if not isinstance(head, Const) or head.name != ind_name:
+        raise KernelError(
+            "constructor %s must return %s" % (ctor_name, ind_name),
+            kind="declaration", expr=ty)
+    if len(head.levels) != len(levels) or any(
+            not level_is_def_eq(a, b)
+            for a, b in zip(head.levels, tuple(level_param(lv) for lv in levels))):
+        raise KernelError(
+            "constructor %s returns %s with wrong universe levels"
+            % (ctor_name, ind_name), kind="universe", expr=ty)
+    if len(args) != num_params + num_indices:
+        raise KernelError(
+            "constructor %s result must be %s applied to its parameters and "
+            "indices" % (ctor_name, ind_name), kind="declaration", expr=ty)
+
+    # parameters of the result must be the telescope parameters themselves
+    for j in range(num_params):
+        expected_ref = Var(num_params + len(fields) - 1 - j)
+        if args[j] != expected_ref:
+            raise KernelError(
+                "constructor %s must apply %s to its own parameters"
+                % (ctor_name, ind_name),
+                kind="declaration", expr=ty)
+
+    # (d) strict positivity of the recursive occurrences in the fields
+    recursive_fields: List[int] = []
+    for pos, (fname, fty) in enumerate(fields):
+        if _occurs_const(fty, ind_name):
+            if not _pos_check(fty, ind_name, num_params, pos, 0):
+                raise PositiveOccurrenceError(
+                    "constructor %s: recursive occurrence of %s in field "
+                    "'%s' is not strictly positive"
+                    % (ctor_name, ind_name, fname),
+                    kind="positivity", expr=fty)
+            recursive_fields.append(pos)
+
+    return {
+        "fields": fields,
+        "field_sorts": field_sorts,
+        "recursive_fields": tuple(recursive_fields),
+        "index_args": args[num_params:],
+    }
+
+
+def _occurs_const(e: Expr, name: str) -> bool:
+    for node, _ in e._walk_with_depth():
+        if isinstance(node, Const) and node.name == name:
+            return True
+    return False
+
+
+def _pos_check(ty: Expr, ind_name: str, num_params: int,
+               field_pos: int, depth: int) -> bool:
+    """Strict positivity check for one field type.
+
+    ``field_pos`` is the number of fields bound before this one, so the
+    constructor's parameters are ``Var(field_pos + depth + (m-1-j))`` in the
+    current scope.  The rules:
+
+    * inside the domain of a Pi the inductive must not occur at all;
+    * the inductive may only occur as the head of the field type, applied
+      to exactly the constructor's parameters;
+    * nested occurrences (inside other type constructors' arguments) are
+      rejected.
+    """
+    if isinstance(ty, Pi):
+        # no occurrence allowed in the domain
+        if _occurs_const(ty.domain, ind_name):
+            return False
+        return _pos_check(ty.codomain, ind_name, num_params, field_pos,
+                          depth + 1)
+    head, args = unfold_app(ty)
+    if isinstance(head, Const) and head.name == ind_name:
+        # must be applied to exactly the parameters
+        if len(args) < num_params:
+            return False
+        for j in range(num_params):
+            expected = Var(field_pos + depth + (num_params - 1 - j))
+            if args[j] != expected:
+                return False
+        # index arguments must not mention the inductive
+        for a in args[num_params:]:
+            if _occurs_const(a, ind_name):
+                return False
+        return True
+    # any other occurrence is nested: reject
+    return not _occurs_const(ty, ind_name)
+
+
+# ---------------------------------------------------------------------------
+# recursor construction
+# ---------------------------------------------------------------------------
+
+def _build_recursor_type(ind_name: str,
+                         levels: Tuple[str, ...],
+                         params: List[Tuple[str, Expr]],
+                         indices: List[Tuple[str, Expr]],
+                         num_params: int,
+                         num_indices: int,
+                         ctors: List[Tuple[str, Expr]],
+                         ctor_fields: List[List[Tuple[str, Expr]]],
+                         ctor_recursive: List[Tuple[int, ...]],
+                         ctor_index_args: List[List[Expr]],
+                         is_prop: bool,
+                         large_elim: bool,
+                         ) -> Tuple[Expr, Tuple[str, ...]]:
+    """Build the type of ``ind.rec``.
+
+    Layout (all binders in order)::
+
+        Pi (params...)      implicit
+        Pi (motive)         implicit
+        Pi (methods...)     explicit, one per constructor
+        Pi (indices...)     implicit
+        Pi (target)         explicit
+        motive indices target
+
+    The motive maps the parameters, the indices and the target to
+    ``Sort u``.  For propositional inductives without large elimination the
+    motive is fixed to ``Prop`` and no extra universe parameter is needed.
+    """
+    telescope = _Telescope()
+    self_levels = tuple(level_param(lv) for lv in levels)
+    self_const = Const(ind_name, self_levels)
+
+    binders: List[Tuple[str, Expr, BinderInfo]] = []
+
+    # parameters (implicit)
+    for pname, pty in params:
+        binders.append((pname, pty, BinderInfo.IMPLICIT))
+        telescope.push(pname)
+
+    # -- 2. the motive: Pi indices, Pi (t : ind params indices), Sort u ------------
+    num_methods = len(ctors)
+    if is_prop and not large_elim:
+        rec_levels = levels
+        motive_sort: Expr = Sort(level_zero())
+    else:
+        motive_level_name = _fresh_level(levels)
+        rec_levels = levels + (motive_level_name,)
+        motive_sort = Sort(level_param(motive_level_name))
+
+    # index binders inside the motive (scope: params + previous indices)
+    motive_index_binders: List[Tuple[str, Expr, BinderInfo]] = []
+    for iname, ity in indices:
+        motive_index_binders.append((iname, ity, BinderInfo.IMPLICIT))
+    # target type inside the motive: ind params indices, expressed in the
+    # motive's own telescope (params, then indices, then the target binder)
+    m = num_params
+    n = num_indices
+    ind_args = [Var(n + m - 1 - j) for j in range(m)] + \
+               [Var(n - 1 - j) for j in range(n)]
+    target_in_motive = app_n(self_const, ind_args)
+    motive_type = build_pi(
+        motive_index_binders + [("__t", target_in_motive, BinderInfo.DEFAULT)],
+        motive_sort)
+
+    binders.append(("motive", motive_type, BinderInfo.IMPLICIT))
+    telescope.push("motive")
+    from pylean.kernel.substitution import lift as _lift
+
+    def motive_applied(extra_refs: List[Expr]) -> Expr:
+        # the motive does not take the inductive's parameters as arguments:
+        # they are already bound by the recursor and appear free in the
+        # motive's type (Lean convention)
+        return app_n(telescope.ref("motive"), list(extra_refs))
+
+    # methods
+    for k, (ctor_name, _ctor_ty) in enumerate(ctors):
+        method_type = _build_method_type(
+            telescope, ctor_name, self_levels, params, num_params,
+            ctor_fields[k], ctor_recursive[k], ctor_index_args[k],
+            1 + k, motive_applied)
+        mname = "case_" + ctor_name.split(".")[-1]
+        binders.append((mname, method_type, BinderInfo.DEFAULT))
+        telescope.push(mname)
+
+    # indices (implicit) and target (explicit)
+    for i, (iname, ity) in enumerate(indices):
+        # index binder types are written in the inductive's telescope scope
+        # (params + previous indices); in the recursor telescope the motive
+        # and the methods sit between the parameters and the indices, so
+        # parameter references shift by (1 + num_methods) while references
+        # to previous indices are unchanged
+        binders.append((iname, _lift(ity, 1 + num_methods, i), BinderInfo.IMPLICIT))
+        telescope.push(iname)
+    ind_args = [telescope.ref(pname) for pname, _ in params] + \
+               [telescope.ref(iname) for iname, _ in indices]
+    binders.append(("self", app_n(self_const, ind_args), BinderInfo.DEFAULT))
+    telescope.push("self")
+
+    body = motive_applied([telescope.ref(iname) for iname, _ in indices]
+                          + [telescope.ref("self")])
+    rec_type = build_pi(binders, body)
+    return rec_type, rec_levels
+
+
+def _fresh_level(levels: Tuple[str, ...]) -> str:
+    base = "u"
+    candidate = base
+    k = 1
+    while candidate in levels:
+        candidate = base + "_" + str(k)
+        k += 1
+    return candidate
+
+
+def _build_method_type(telescope: _Telescope,
+                       ctor_name: str,
+                       ctor_levels: Tuple[Level, ...],
+                       params: List[Tuple[str, Expr]],
+                       num_params: int,
+                       fields: List[Tuple[str, Expr]],
+                       recursive_fields: Tuple[int, ...],
+                       index_args: List[Expr],
+                       binder_offset: int,
+                       motive_applied) -> Expr:
+    """Minor premise for one constructor, following the Lean layout
+    (all fields first, then the induction hypotheses)::
+
+        Pi (f1 : T1) ... (fr : Tr) (ih1 : motive f1) ... 
+            motive idx-args (C params f1 ... fr)
+
+    Field types come from the constructor telescope; the method's scope has
+    ``binder_offset`` extra binders (the motive plus the previous methods)
+    before the fields, so each field type is lifted accordingly above the
+    fields that precede it.  The index arguments of the constructor result
+    are remapped the same way, plus the number of IH binders.
+    """
+    from pylean.kernel.substitution import lift as _lift
+
+    num_fields = len(fields)
+    num_ihs = len(recursive_fields)
+    method_binders: List[Tuple[str, Expr, BinderInfo]] = []
+    pushed = 0
+    field_refs: List[Expr] = []
+    for pos, (fname, fty) in enumerate(fields):
+        # lift over the motive and previous method binders; references to
+        # previous fields (indices < pos) keep their position
+        method_binders.append((fname, _lift(fty, binder_offset, pos),
+                               BinderInfo.DEFAULT))
+        telescope.push(fname)
+        pushed += 1
+        field_refs.append(telescope.ref(fname))
+
+    ih_binders: List[Tuple[str, Expr, BinderInfo]] = []
+    for k, pos in enumerate(recursive_fields):
+        ih_name = "ih_" + fields[pos][0]
+        # The induction hypothesis for a recursive field generalises the
+        # direct case: for a field of type ``Pi args, ind params idx`` it
+        # is ``Pi args, motive idx (field args)``; for a direct recursive
+        # field ``ind params idx`` it is ``motive idx field``.
+        fty = fields[pos][1]
+        # map the field type into the scope where this IH binder lives
+        # (after all fields and the previously built IH binders):
+        # - references to previous fields shift past the motive and the
+        #   previous methods (and the IH binders built so far),
+        # - references to the inductive's parameters additionally shift
+        #   past the previous methods.
+        k_m = binder_offset - 1                 # previous methods
+        d1 = k + num_fields - pos
+        fty_m = _lift(_lift(fty, d1, 0), k_m, pos + d1)
+        # walk the field's Pi telescope
+        tele: List[Tuple[str, Expr]] = []
+        t = fty_m
+        while isinstance(t, Pi):
+            tele.append((t.name, t.domain))
+            t = t.codomain
+        n = len(tele)
+        _head, fargs = unfold_app(t)
+        idx_args = list(fargs[num_params:])     # in the innermost scope
+        motive_ref = telescope.ref("motive")    # Var in the IH scope
+        field_ref = telescope.ref(fields[pos][0])
+        tele_refs = [Var(n - 1 - j) for j in range(n)]
+        f_applied = (app_n(Var(field_ref.index + n), tele_refs)
+                     if n else field_ref)
+        ih_inner = app_n(Var(motive_ref.index + n),
+                         idx_args + [f_applied])
+        ih_ty = ih_inner
+        for nm, dom in reversed(tele):
+            ih_ty = Pi(nm, dom, ih_ty)
+        ih_binders.append((ih_name, ih_ty, BinderInfo.DEFAULT))
+        telescope.push(ih_name)
+        pushed += 1
+
+    # remap the constructor's result index arguments into the method scope:
+    # first over the motive/previous-method binders (cutoff = number of
+    # fields), then over the IH binders
+    remapped_idx = [_lift(_lift(a, binder_offset, num_fields), num_ihs)
+                    for a in index_args]
+
+    # field references are recomputed here: the IH binders pushed above sit
+    # innermost, so earlier references would be stale
+    final_field_refs = [telescope.ref(fname) for fname, _ in fields]
+    ctor_term = app_n(Const(ctor_name, ctor_levels),
+                      [telescope.ref(pname) for pname, _ in params]
+                      + list(final_field_refs))
+    result = motive_applied(list(remapped_idx) + [ctor_term])
+    for _ in range(pushed):
+        telescope.pop()
+    return build_pi(method_binders + ih_binders, result)

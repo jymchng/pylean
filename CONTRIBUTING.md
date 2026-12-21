@@ -1,0 +1,95 @@
+# Contributing
+
+Thanks for helping PyLean. This is a proof assistant, so a change is
+judged by more than "the tests pass": it must preserve the trust
+boundary.
+
+## Ground rules
+
+1. **Only the kernel decides what is a theorem.** New tactics,
+   automation or solvers must produce proof terms that
+   `TypeChecker.check_proof` accepts. Never add a shortcut that admits a
+   declaration without a kernel check.
+2. **Keep the kernel small and dependency-free.** `src/pylean/kernel/`
+   may use the Python standard library and kernel modules only. Do not
+   import tactics, automation, solvers or the CLI into it.
+3. **Fail closed.** A timeout, exhausted budget or missing certificate is
+   a rejection, not an acceptance. Do not weaken a check to make a test
+   pass.
+4. **No new runtime dependencies.** Optional extras belong behind guarded
+   imports and must never affect soundness.
+5. **Tests and docs come with the change.** A new tactic needs tests; a
+   changed behaviour needs a doc update.
+
+## Setup
+
+Python 3.12 or newer is required.
+
+```bash
+git clone https://github.com/jymchng/pylean
+cd pylean
+
+# with uv (used in this project's own checks)
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python -e ".[dev]"
+
+# or with pip
+python -m venv .venv
+. .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+`.[dev]` installs `pytest`, `pytest-cov` and `ruff`. `sympy` is optional
+but enables the solver tests that need it.
+
+## Running tests
+
+```bash
+pytest                                  # whole suite
+pytest tests/kernel                     # the trusted core only
+pytest tests/soundness                  # adversarial / rejection tests
+pytest --cov=pylean --cov-report=term    # coverage
+```
+
+Without `sympy` installed, six solver tests fail (they import it
+directly); the rest of the suite passes. Install it with
+`pip install sympy` if you are touching the solver backends.
+
+CI runs the suite on Python 3.12 and 3.13 (see
+`.github/workflows/ci.yml`).
+
+## Style
+
+- Follow the surrounding code: PEP 8, 4-space indentation, 79-column
+  lines, type hints on public functions and docstrings explaining *why*.
+- Keep kernel code total: prefer explicit errors to silent fallbacks.
+- No formatter is enforced; `ruff` is available for linting.
+
+## Where things go
+
+| Change | Location |
+| --- | --- |
+| Term representation, reduction, conversion, typing | `src/pylean/kernel/` |
+| New tactic | `src/pylean/tactics/engine.py`, export in `tactics/__init__.py`, tests in `tests/tactics/` |
+| Automation (simp, tauto, arithmetic, search) | `src/pylean/automation/` |
+| Standard-library lemmas | `src/pylean/stdlib/`, `src/pylean/logic/` |
+| Verification of Python programs | `src/pylean/verification/` |
+| CLI behaviour | `src/pylean/cli/main.py` |
+| Documentation | `docs/`, `README.md` |
+
+## Pull requests
+
+- Keep the change focused and describe what it changes.
+- Say explicitly whether the change touches the trusted kernel. Kernel
+  changes get a slower review.
+- Add or update tests; run the suite locally.
+- Update documentation and, for user-visible changes,
+  `docs/ROADMAP.md` if it affects a listed gap.
+- Use the pull request template.
+
+## Reporting
+
+- Bugs and feature ideas: `.github/ISSUE_TEMPLATE/`.
+- Security: [SECURITY.md](SECURITY.md).
+- Conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- Questions: [SUPPORT.md](SUPPORT.md).

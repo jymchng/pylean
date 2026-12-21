@@ -1,0 +1,151 @@
+"""Unit tests for pylean.verification.discharge.
+
+Covers ``default_discharger`` status reporting (VERIFIED / FAILED
+honesty, details and axioms) and the ``_is_trivially_valid`` edge cases
+that drive it.
+"""
+
+import pytest
+
+from pylean.verification.discharge import _is_trivially_valid, default_discharger
+from pylean.verification.semantics import (
+    And,
+    BoolVal,
+    Eq,
+    Implies,
+    IntVal,
+    Le,
+    ListElem,
+    Lt,
+    Mod,
+    Not,
+    Or,
+    Var,
+)
+
+X, Y = Var("x"), Var("y")
+
+
+# ---------------------------------------------------------------------------
+# default_discharger
+# ---------------------------------------------------------------------------
+
+class TestDefaultDischarger:
+    def test_true_obligation_is_verified_by_constant_evaluation(self):
+        status, detail, axioms = default_discharger(BoolVal(True))
+        assert status == "VERIFIED"
+        assert detail == "constant arithmetic (re-checkable computation)"
+        assert axioms == []
+
+    def test_false_obligation_fails_honestly(self):
+        status, detail, axioms = default_discharger(BoolVal(False))
+        assert status == "FAILED"
+        assert detail == "obligation simplifies to False"
+        assert axioms == []
+
+    def test_syntactic_equality_is_verified(self):
+        status, detail, _ = default_discharger(Eq(Var("x"), Var("x")))
+        assert status == "VERIFIED"
+        assert detail == "linear identity over Nat (kernel-checked)"
+
+    def test_equality_of_simplify_equal_sides(self):
+        """x + 0 simplifies to x, so both sides match after folding."""
+        assert default_discharger(Eq(Var("x") + IntVal(0), Var("x")))[0] == "VERIFIED"
+
+    def test_disequality_fails(self):
+        status, detail, _ = default_discharger(Eq(X, IntVal(3)))
+        assert status == "FAILED"
+        assert detail.startswith("not discharged automatically")
+        assert detail.endswith("certificate is required)")
+
+    def test_nonzero_division_is_not_discharged(self):
+        """Guard obligations like not (y == 0) stay FAILED -- the checker
+        cannot prove properties of symbolic divisors."""
+        status, _, _ = default_discharger(Not(Eq(Y, IntVal(0))))
+        assert status == "FAILED"
+
+    def test_implication_with_valid_conclusion_is_verified(self):
+        assert default_discharger(Implies(Var("p"), Eq(X, X)))[0] == "VERIFIED"
+
+    def test_implication_premise_is_ignored_for_eq_goals(self):
+        """_is_trivially_valid only inspects the conclusion for Eq goals,
+        so even a False premise yields VERIFIED (documented behaviour)."""
+        assert default_discharger(Implies(BoolVal(False), Eq(X, X)))[0] == "VERIFIED"
+
+    def test_simplify_is_applied_before_deciding(self):
+        """And(True, Eq(x, x)) folds to Eq(x, x), which is verified."""
+        assert default_discharger(And(BoolVal(True), Eq(X, X)))[0] == "VERIFIED"
+        assert default_discharger(Not(BoolVal(False)))[0] == "VERIFIED"
+        # Or(True, p) has no simplification rule, so it stays FAILED
+        assert default_discharger(Or(BoolVal(True), Var("p")))[0] == "FAILED"
+
+    def test_inequalities_are_never_trivially_valid(self):
+        """Even tautological inequalities (x <= x) are not discharged."""
+        assert default_discharger(Le(X, X))[0] == "FAILED"
+        assert default_discharger(Lt(X, X))[0] == "FAILED"
+
+    def test_bare_goal_expressions_fail(self):
+        assert default_discharger(Var("p"))[0] == "FAILED"
+        assert default_discharger(Or(Eq(X, X), Eq(X, Y)))[0] == "FAILED"
+
+    def test_result_is_always_a_three_tuple(self):
+        for formula in (BoolVal(True), BoolVal(False), Eq(X, X), Eq(X, Y),
+                        Le(X, X), Var("p")):
+            result = default_discharger(formula)
+            assert len(result) == 3
+            status, detail, axioms = result
+            assert status in ("VERIFIED", "FAILED")
+            assert isinstance(detail, str)
+            assert axioms == []
+
+
+# ---------------------------------------------------------------------------
+# _is_trivially_valid
+# ---------------------------------------------------------------------------
+
+class TestIsTriviallyValid:
+    def test_equal_sides(self):
+        assert _is_trivially_valid(BoolVal(True), Eq(X, X)) is True
+        assert _is_trivially_valid(BoolVal(True), Eq(X, Y)) is False
+        assert _is_trivially_valid(BoolVal(True), Eq(IntVal(2), IntVal(2))) is True
+
+    def test_simplify_applied_to_goal_sides(self):
+        assert _is_trivially_valid(BoolVal(True),
+                                   Eq(Var("x") + IntVal(0), X)) is True
+        assert _is_trivially_valid(BoolVal(True),
+                                   Eq(Var("x") + IntVal(1), X)) is False
+
+    def test_inequalities_always_false(self):
+        assert _is_trivially_valid(BoolVal(True), Le(X, X)) is False
+        assert _is_trivially_valid(BoolVal(True), Lt(X, X)) is False
+        assert _is_trivially_valid(BoolVal(True), Le(X, Y)) is False
+
+    def test_boolean_leaves(self):
+        assert _is_trivially_valid(BoolVal(True), BoolVal(True)) is True
+        assert _is_trivially_valid(BoolVal(True), BoolVal(False)) is False
+
+    def test_conjunction_requires_both_sides(self):
+        assert _is_trivially_valid(BoolVal(True),
+                                   And(Eq(X, X), Eq(Y, Y))) is True
+        assert _is_trivially_valid(BoolVal(True),
+                                   And(Eq(X, X), Eq(X, Y))) is False
+
+    def test_nested_implication_extends_the_premise(self):
+        """An Implies goal recurses on its conclusion with the premise
+        extended by the antecedent."""
+        assert _is_trivially_valid(BoolVal(True),
+                                   Implies(Var("p"), Eq(X, X))) is True
+        assert _is_trivially_valid(BoolVal(True),
+                                   Implies(Var("p"), Eq(X, Y))) is False
+        assert _is_trivially_valid(BoolVal(True),
+                                   Implies(Var("p"),
+                                           Implies(Var("q"), Eq(X, X)))) is True
+
+    def test_premise_is_never_inspected_for_eq_goals(self):
+        assert _is_trivially_valid(BoolVal(False), Eq(X, X)) is True
+
+    def test_other_node_types_are_rejected(self):
+        assert _is_trivially_valid(BoolVal(True), Var("p")) is False
+        assert _is_trivially_valid(BoolVal(True), Not(Eq(X, Y))) is False
+        assert _is_trivially_valid(BoolVal(True), ListElem("xs", IntVal(0))) is False
+        assert _is_trivially_valid(BoolVal(True), Mod(X, Y)) is False

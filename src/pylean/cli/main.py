@@ -1,0 +1,317 @@
+"""The PyLean command-line interface.
+
+Commands::
+
+    pylean check file.py          elaborate and check all theorems in a file
+    pylean prove file.py          check theorem/proof pairs
+    pylean interactive [file.py]  start an interactive proof session
+    pylean inspect NAME           show a declaration and its dependencies
+    pylean inspect-axioms NAME    list the axiom footprint of a theorem
+    pylean search PATTERN         search declarations by name
+    pylean normalize EXPR         normalise a numeric expression
+    pylean verify-program file.py verify contract-annotated functions
+    pylean report file.py         verification report (JSON with --json)
+    pylean version                print the version
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import List, Optional
+
+from pylean.version import __version__
+from pylean.kernel import Environment, KernelError
+from pylean.frontend.diagnostics import DiagnosticBag
+
+
+def _load_user_module(env: Environment, path: str) -> List[str]:
+    """Execute a Python file against ``env`` and return the new decls."""
+    import os
+    from pylean.modules import ModuleManager
+    mgr = ModuleManager(env)
+    info = mgr.load(path)
+    return info.declarations
+
+
+def cmd_check(args) -> int:
+    from pylean.api import reset_environment
+    env = reset_environment()
+    try:
+        decls = _load_user_module(env, args.file)
+    except KernelError as e:
+        print("KERNEL ERROR:\n" + e.render(), file=sys.stderr)
+        return 1
+    except Exception as e:
+        print("ERROR: " + str(e), file=sys.stderr)
+        return 1
+    print("checked %d declaration(s):" % len(decls))
+    for d in decls:
+        print("  " + d)
+    return 0
+
+
+def cmd_prove(args) -> int:
+    return cmd_check(args)
+
+
+def cmd_interactive(args) -> int:
+    from pylean.api import reset_environment
+    from pylean.interactive.repl import InteractiveSession
+    env = reset_environment()
+    statement = None
+    name = "interactive"
+    if args.file:
+        _load_user_module(env, args.file)
+        # find the last proven theorem to continue interactively
+        theorems = env.of_kind(env.TheoremDecl.kind if False else
+                               __import__("pylean.kernel",
+                                          fromlist=["DeclarationKind"]
+                                          ).DeclarationKind.THEOREM)
+        if theorems:
+            statement = theorems[-1].type
+            name = theorems[-1].name
+    if statement is None:
+        from pylean.kernel import Pi, Const, level_one, App, Var
+        Nat = Const("Nat")
+        Zero = Const("Nat.zero")
+        statement = Pi("n", Nat,
+                       App(App(App(Const("Eq", (level_one(),)), Nat),
+                               App(App(Const("Nat.add"), Var(0)), Zero)),
+                           Var(0)))
+        name = "add_zero"
+    session = InteractiveSession(env, statement, name)
+    print(session.header())
+    print(session.current_view())
+    while True:
+        try:
+            line = input("pylean> ")
+        except EOFError:
+            return 0
+        out = session.execute(line)
+        print(out)
+        if session.finished:
+            return 0
+        if session.failed:
+            return 1
+
+
+def cmd_inspect(args) -> int:
+    from pylean.api import get_environment
+    from pylean.interactive.pretty import pretty
+    env = get_environment()
+    try:
+        decl = env.get(args.name)
+    except KeyError:
+        print("unknown declaration: " + args.name, file=sys.stderr)
+        return 1
+    print("name:      " + decl.name)
+    print("kind:      " + decl.kind.value)
+    if decl.levels:
+        print("levels:    " + ", ".join(decl.levels))
+    print("type:      " + pretty(decl.type))
+    value = getattr(decl, "value", None)
+    if value is not None:
+        print("value:     " + pretty(value)[:400])
+    deps = env.direct_dependencies(decl.name)
+    if deps:
+        print("depends on: " + ", ".join(deps))
+    return 0
+
+
+def cmd_inspect_axioms(args) -> int:
+    from pylean.api import get_environment
+    env = get_environment()
+    try:
+        axioms = env.transitive_axioms(args.name)
+    except KeyError:
+        print("unknown declaration: " + args.name, file=sys.stderr)
+        return 1
+    if axioms:
+        print("axiom footprint of %s:" % args.name)
+        for a in axioms:
+            print("  " + a)
+    else:
+        print("%s depends on no axioms" % args.name)
+    return 0
+
+
+def cmd_search(args) -> int:
+    from pylean.api import get_environment
+    env = get_environment()
+    matches = [n for n in env.decl_names() if args.pattern.lower() in n.lower()]
+    for m in matches:
+        print(m)
+    print("(%d match(es))" % len(matches))
+    return 0
+
+
+def cmd_normalize(args) -> int:
+    from pylean.api import get_environment
+    from pylean.kernel import Reducer, Const, App
+    env = get_environment()
+    # evaluate a Nat expression like "2 + 3"
+    expr = args.expression.strip()
+    import re
+    tokens = re.findall(r"\d+|[+*]|Nat\.zero|Nat\.succ", expr)
+    red = Reducer(env)
+
+    def build():
+        vals = []
+        ops = []
+        for t in tokens:
+            if t.isdigit():
+                vals.append(_num(int(t)))
+            elif t == "Nat.zero":
+                vals.append(Const("Nat.zero"))
+            elif t in ("+", "*"):
+                ops.append(t)
+        while ops and len(vals) >= 2:
+            op = ops.pop(0)
+            a = vals.pop(0)
+            b = vals.pop(0)
+            if op == "+":
+                vals.insert(0, App(App(Const("Nat.add"), a), b))
+            else:
+                vals.insert(0, App(App(Const("Nat.mul"), a), b))
+        return vals[0] if vals else None
+
+    def _num(n):
+        result = Const("Nat.zero")
+        for _ in range(n):
+            result = App(Const("Nat.succ"), result)
+        return result
+
+    term = build()
+    if term is None:
+        print("could not parse the expression", file=sys.stderr)
+        return 1
+    print(red.nf(term).to_string())
+    return 0
+
+
+def _verify_file(path: str, as_json: bool) -> int:
+    import importlib.util
+    from pylean.verification import verify_program
+    from pylean.kernel import Environment as Env
+    # execute the module in a sandboxed namespace to collect functions
+    spec = importlib.util.spec_from_file_location("pylean_vfile", path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as e:
+        print("ERROR loading " + path + ": " + str(e), file=sys.stderr)
+        return 1
+    targets = []
+    for name in dir(module):
+        fn = getattr(module, name)
+        if callable(fn) and getattr(fn, "__pylean_contract__", False):
+            targets.append(fn)
+    if not targets:
+        print("no @contract functions found in " + path)
+        return 0
+    reports = []
+    ok = True
+    for fn in targets:
+        try:
+            report = verify_program(fn)
+        except Exception as e:
+            print("ERROR verifying %s: %s" % (fn.__name__, e),
+                  file=sys.stderr)
+            ok = False
+            continue
+        reports.append(report)
+        if not as_json:
+            print(report.render())
+            print()
+        if not report.verified:
+            ok = False
+    if as_json:
+        payload = []
+        for r in reports:
+            payload.append({
+                "function": r.function,
+                "verified": r.verified,
+                "obligations": [
+                    {"kind": o.kind, "status": o.status,
+                     "formula": str(o.formula)}
+                    for o in r.obligations],
+            })
+        print(json.dumps(payload, indent=2))
+    return 0 if ok else 1
+
+
+def cmd_verify_program(args) -> int:
+    return _verify_file(args.file, as_json=False)
+
+
+def cmd_report(args) -> int:
+    return _verify_file(args.file, as_json=args.json)
+
+
+def cmd_version(args) -> int:
+    print("PyLean " + __version__)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="pylean",
+        description="PyLean: a Python-native theorem prover")
+    sub = parser.add_subparsers(dest="command")
+
+    p = sub.add_parser("check", help="check a file of theorems")
+    p.add_argument("file")
+    p.set_defaults(fn=cmd_check)
+
+    p = sub.add_parser("prove", help="check theorem/proof pairs in a file")
+    p.add_argument("file")
+    p.set_defaults(fn=cmd_prove)
+
+    p = sub.add_parser("interactive", help="interactive proof session")
+    p.add_argument("file", nargs="?")
+    p.set_defaults(fn=cmd_interactive)
+
+    p = sub.add_parser("inspect", help="inspect a declaration")
+    p.add_argument("name")
+    p.set_defaults(fn=cmd_inspect)
+
+    p = sub.add_parser("inspect-axioms", help="axiom footprint of a theorem")
+    p.add_argument("name")
+    p.set_defaults(fn=cmd_inspect_axioms)
+
+    p = sub.add_parser("search", help="search declarations")
+    p.add_argument("pattern")
+    p.set_defaults(fn=cmd_search)
+
+    p = sub.add_parser("normalize", help="normalise a numeric expression")
+    p.add_argument("expression")
+    p.set_defaults(fn=cmd_normalize)
+
+    p = sub.add_parser("verify-program", help="verify contract-annotated "
+                                               "functions in a file")
+    p.add_argument("file")
+    p.set_defaults(fn=cmd_verify_program)
+
+    p = sub.add_parser("report", help="verification report (JSON with --json)")
+    p.add_argument("file")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_report)
+
+    p = sub.add_parser("version", help="print the version")
+    p.set_defaults(fn=cmd_version)
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 0
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

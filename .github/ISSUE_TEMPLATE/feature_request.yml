@@ -1,0 +1,48 @@
+name: Feature request
+description: Suggest a new capability, tactic, library lemma or documentation improvement.
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the use case, not just the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should happen? Include syntax or CLI examples if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - kernel
+        - tactics
+        - automation
+        - standard library
+        - program verification
+        - CLI / REPL
+        - documentation
+        - testing / CI
+        - other
+    validations:
+      required: true
+  - type: checkboxes
+    id: soundness
+    attributes:
+      label: Soundness
+      options:
+        - label: This change could affect the trusted kernel (explain why in the proposal).
+          required: false
+        - label: I searched existing issues and the roadmap first.
+          required: true

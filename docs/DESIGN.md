@@ -1,0 +1,239 @@
+# Design
+
+This document explains *why* PyLean is built the way it is: the term
+representation, the typing and reduction rules, inductive types, proof
+certificates, the tactic engine, automation, and the program-verification
+front end. The module-level map is in [ARCHITECTURE.md](ARCHITECTURE.md);
+the rule listing is in [type_theory.md](type_theory.md).
+
+## Design goals
+
+1. **One trusted decision point.** The kernel type checker is the only
+   component allowed to accept a theorem. Tactics, search and solvers are
+   conveniences that produce candidate proof terms.
+2. **Fail closed.** Every bounded resource (fuel, conversion budget,
+   search limits, solver answers) fails towards *rejection*, never
+   towards acceptance.
+3. **No hidden assumptions.** Axioms are explicit `AxiomDecl`s in the
+   environment and are visible in a theorem's axiom footprint.
+4. **Zero runtime dependencies.** The kernel and the whole package use
+   only the Python standard library; optional solver backends are
+   guarded imports.
+5. **Proofs are data.** A checked theorem can be exported as a
+   certificate and re-validated independently.
+
+## Terms and binders
+
+Kernel terms are an immutable algebraic datatype
+(`kernel/expressions.py`):
+
+```
+e ::= Sort l | Var i | Const c ls | App f a | Lam x A b | Pi x A B | Let x A v b | Meta m
+```
+
+Bound variables use **de Bruijn indices**: `Var(0)` is the innermost
+binder, `Var(1)` the next one out. Alpha-equivalence is therefore
+structural equality, and substitution needs no name avoidance -- only
+correct lifting. `LocalContext` is innermost-first; pushing a binder
+lifts the types and values already in the context
+(`kernel/context.py`), which is the classic de Bruijn pitfall handled in
+one place.
+
+`BinderInfo` (`DEFAULT`, `IMPLICIT`, `STRICT_IMPLICIT`, `INST_IMPLICIT`)
+carries presentation information for the elaborator and pretty printer.
+It does not affect typing.
+
+`Meta` is an elaboration metavariable. The kernel rejects an unassigned
+`Meta`; a metavariable-aware `MetaContext` may assign it during
+conversion, but the final proof term must be meta-free.
+
+## Universes
+
+`Sort l` is a universe. Levels (`kernel/universes.py`) are built from:
+
+- `zero` -- `Prop`, the impredicative universe of propositions;
+- `succ l`;
+- `max l1 l2`;
+- `imax l1 l2` -- the dependent maximum, with `imax l zero = zero` and
+  `imax l (succ m) = max l (succ m)`;
+- `param name` -- a universe parameter bound by a declaration.
+
+`Prop` is `Sort 0` and `Type` is `Sort 1`. Pi formation returns
+`Sort (imax l1 l2)`, which is exactly what makes `Prop` impredicative:
+a `Pi` whose codomain is a proposition is itself a proposition,
+regardless of the domain's universe. Levels are normalised and compared
+structurally; declarations may be universe-polymorphic through `param`.
+
+## Typing
+
+`TypeChecker` (`kernel/typecheck.py`) is bidirectional:
+
+- `infer(e, ctx)` computes a type for `Sort`, `Var`, `Const`, `Lam`,
+  `Pi`, `App`, `Let` and (assigned) `Meta`;
+- `check(e, expected, ctx)` compares inferred and expected types up to
+  definitional equality, with a special case for a lambda checked against
+  a `Pi` (better errors, and the expected codomain is already in the
+  lambda body's scope);
+- `ensure_type(e, ctx)` checks that `e` is a type and returns its level;
+- `check_proof(term, prop)` is the final gate;
+- `check_declaration(decl)` validates definitions, theorems and axioms
+  before they enter the environment.
+
+A `KernelError` carries a kind (`type`, `application`, `scope`,
+`universe`, `meta`, `unknown-constant`, ...), the offending expression,
+expected and actual types, and the local context, so failures are
+structured rather than stringly-typed.
+
+## Reduction and definitional equality
+
+`Reducer` (`kernel/reduction.py`) implements:
+
+| Rule | Step |
+| --- | --- |
+| beta | `(fun x => b) a` -> `b[a/x]` |
+| delta | a reducible constant unfolds to its definition |
+| zeta | `let x := v in b` -> `b[v/x]` |
+| iota | `rec ... (ctor ...)` -> the matching minor premise applied to the fields (recursive fields get recursive calls) |
+
+Eta is handled by the converter, which extends definitional equality with
+eta for lambdas, universe-aware comparison of sorts and constants,
+metavariable assignment, and congruence for applications and Pis
+(`kernel/conversion.py`).
+
+Every reduction step consumes fuel (`DEFAULT_FUEL = 200_000`) and every
+conversion step consumes budget (`DEFAULT_BUDGET = 100_000`). Exhaustion
+raises `ReductionError` or reports "not equal". Both defaults can be
+raised by callers, but never silently ignored.
+
+## Inductive types
+
+`declare_inductive` (`kernel/inductives.py`) validates a declaration and
+generates its constructors and recursor:
+
+- **Sort validation.** Parameters and indices are checked, and the
+  inductive's sort is explicit (as in Lean/Coq).
+- **Strict positivity.** The inductive may occur only in strictly
+  positive positions of constructor fields. Negative occurrences are
+  rejected, and nested occurrences (an inductive appearing as an argument
+  to another type constructor in a field) are rejected too
+  (`PositiveOccurrenceError`).
+- **Prop discipline.** For a `Prop`-sorted inductive every constructor
+  field must itself be a proof (live in `Prop`).
+- **Singleton elimination / large elimination.** A proposition may
+  eliminate into a larger sort only under the Coq/Lean singleton rule;
+  data inductives may always eliminate into any universe.
+- **Recursors.** The recursor type is generated from the constructor
+  telescope, including induction hypotheses for function-typed recursive
+  fields.
+
+Termination is by construction. PyLean has no general fixpoint: a
+definition may not reference its own name (`kernel/recursion.py` rejects
+it), so recursion must be expressed through a recursor. The iota rule
+only fires when the major premise is a constructor application, which
+strictly decreases the term. This is why the normaliser terminates.
+
+## Proof certificates
+
+A `ProofCertificate` (`kernel/certificates.py`) records:
+
+```
+name, statement, proof_term, axioms, kernel_version,
+dependencies, check_steps, check_time_ms
+```
+
+`make_certificate` kernel-checks the proof term and computes the
+transitive axiom footprint and dependency set from the term itself --
+not from what the caller claims. `check_certificate` independently:
+
+1. rejects a certificate produced by a different `KERNEL_VERSION`;
+2. re-type-checks the proof term against the statement;
+3. recomputes the axiom footprint and rejects any mismatch.
+
+Certificates are therefore safe to cache: a stale or tampered certificate
+cannot bypass the kernel.
+
+## Tactics
+
+`tactics/engine.py` implements the proof engine:
+
+- A `Goal` is a metavariable, a local context and a target type.
+- `ProofState` holds the goal list and the `MetaContext`.
+- Tactics assign metavariables by building terms; `intro` and `apply`
+  create new goals for the remaining premises.
+- `cases` and `induction` eliminate a hypothesis through the inductive's
+  recursor.
+- `rewrite` replaces a subterm using a proved equality.
+- `ProofRunner.run` checks the completed proof term with the kernel.
+
+No tactic is trusted. A tactic bug surfaces as a `TacticError` or a
+kernel rejection; it cannot create a theorem.
+
+## Automation
+
+Automation is deliberately layered on top of the same proof-term
+discipline:
+
+- **`simp`** (`automation/simplifier.py`) applies registered `@simp`
+  lemmas as proof-producing rewrites. Symmetric lemmas such as
+  commutativity are only applied when they reduce the term order, which
+  prevents rewrite loops.
+- **`tauto`** (`automation/tauto.py`) is a depth-limited intuitionistic
+  propositional search built from ordinary tactics (`MAX_DEPTH = 12`).
+- **`norm_num`** (`automation/arithmetic.py`) evaluates closed `Nat`
+  subterms and proves the rewritten goal by reflexivity
+  (`MAX_NUMERAL = 4096`).
+- **Proof search** (`automation/search.py`) explores tactic sequences
+  with depth-first, breadth-first or iterative-deepening strategies and
+  hard limits (`max_depth=12`, `max_states=5000`, `max_time_s=20.0`).
+  A timeout is never a proof.
+
+## Elaboration
+
+`elaboration/metavariables.py` tracks each metavariable's expected type,
+assignment and an occurs check. `elaboration/unification.py` supports
+first-order unification of application spines, metavariable assignment,
+Miller pattern unification (`?m x1 ... xk` with distinct bound
+variables), and structural descent through lambdas and Pis; it falls back
+to definitional equality. Higher-order unification outside the pattern
+fragment is reported as failure rather than guessed.
+
+## Program verification
+
+The verification front end is a separate pipeline over a small imperative
+language, not kernel terms:
+
+1. **Contracts.** `@requires`, `@ensures` and `@invariant` store Python
+   lambdas. Their ASTs -- never their runtime values -- are translated
+   into the symbolic semantics. Loop invariants and variants come from
+   `# invariant:` and `# variant:` comments.
+2. **Symbolic semantics** (`verification/semantics.py`) models unbounded
+   integers, mutable variables, floor division and modulo with Python's
+   sign convention, and explicit error conditions.
+3. **Weakest precondition** (`verification/weakest_precondition.py`)
+   computes `wp(stmt, Q)`. Loops require an explicit invariant; total
+   correctness additionally requires a variant. Safety obligations are
+   generated for division by zero and list bounds.
+4. **Discharge** (`verification/discharge.py`) tries, in order:
+   constant evaluation, kernel-backed linear `Nat` reasoning, then
+   optional external solvers.
+5. **Statuses.** `VERIFIED` only for the first two. A solver answer is
+   `UNVERIFIED (solver)` and is never a theorem. Everything else is
+   `FAILED`, and `VerificationReport.render()` never claims more than was
+   proved.
+
+## Solvers and the trust policy
+
+`solvers/` is a registry of optional backends (`z3`, `sympy`). Their
+answers are untrusted by construction: `solvers/certificate.py` defines
+the reconstruction interface and no backend implements it, so a solver
+result can never enter the environment. This is an explicit, auditable
+gap rather than a silent trust assumption.
+
+## Why Python?
+
+PyLean is written in Python because the target audience is people who
+already verify Python programs and want a proof assistant they can read,
+extend and embed without a separate toolchain. The price is performance;
+the design compensates with bounded resources, simple data structures and
+a small kernel surface. Zero runtime dependencies keep installation and
+auditing trivial.

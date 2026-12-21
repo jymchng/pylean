@@ -1,0 +1,81 @@
+name: Bug report
+description: Something crashes, rejects a valid proof, or accepts an invalid one.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For soundness bugs (the kernel accepting something it should reject), please also read SECURITY.md before posting details.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear description of the bug.
+      placeholder: "pylean check rejects a theorem that should be provable..."
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: The smallest file, command or code snippet that triggers the problem.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include the full error output or traceback.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: pylean-version
+    attributes:
+      label: PyLean version
+      description: Output of `pylean version`.
+      placeholder: "PyLean 0.9.0"
+    validations:
+      required: true
+  - type: input
+    id: python-version
+    attributes:
+      label: Python version
+      placeholder: "3.13.5"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Ubuntu 24.04"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install PyLean?
+      options:
+        - pip install -e ".[dev]" from a checkout
+        - pip install . from a checkout
+        - uv
+        - other (describe above)
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and the FAQ.
+          required: true
+        - label: I can reproduce this on the current main branch.
+          required: false

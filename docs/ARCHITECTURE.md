@@ -1,0 +1,193 @@
+# Architecture
+
+PyLean is organised around one rule: **only the kernel decides what is a
+theorem**. Everything else -- parsing, elaboration, tactics, automation,
+search, solvers, the verification front end -- is untrusted and must hand
+the kernel a proof term that it checks independently.
+
+```
+        user source (Python)
+                |
+        frontend / modules          untrusted
+                |
+        elaboration + tactics       untrusted
+                |
+        automation + search         untrusted
+                |
+        solvers (optional)          untrusted, never proofs
+                |
+   ============ kernel ============   trusted
+   expressions, universes, typecheck,
+   reduction, conversion, inductives,
+   recursion, certificates, environment
+```
+
+A bug anywhere above the line can make PyLean *fail* (a tactic error, a
+kernel rejection, a timeout) but cannot make it accept an invalid theorem:
+the final step is always `TypeChecker.check_proof`.
+
+## Repository layout
+
+```
+src/pylean/
+├── kernel/          the trusted core (standard library only)
+├── logic/           builders for the logical fragment of the stdlib
+├── stdlib/          Nat, Bool, equality, logic, lists
+├── tactics/         the interactive proof engine
+├── automation/      simp, tauto, norm_num, proof search
+├── elaboration/     metavariables and unification
+├── solvers/         optional SMT/algebra backends (untrusted)
+├── verification/    contracts, WP calculus, VC generation, discharge
+├── frontend/        Python AST translation and diagnostics
+├── interactive/     REPL and pretty printer
+├── modules/         module loading and dependency tracking
+├── cli/             the `pylean` command line
+└── api.py           the user-facing decorator API
+```
+
+## The trusted kernel
+
+`pylean.kernel` is the trusted computing base. It imports only the Python
+standard library and other kernel modules; the single cross-package import
+is `MetaContext` from `pylean.elaboration.metavariables`, used so that
+conversion checking can assign metavariables during elaboration. A proof
+term containing an *unassigned* metavariable is rejected by the type
+checker (`KernelError`, kind `meta`), so nothing unproven can slip through.
+
+| Module | Responsibility |
+| --- | --- |
+| `kernel/expressions.py` | The term language: `Sort`, `Var`, `Const`, `App`, `Lam`, `Pi`, `Let`, `Meta`; de Bruijn indices; `BinderInfo`. |
+| `kernel/universes.py` | Universe levels: `zero`, `succ`, `max`, `imax`, `param`; normalisation and comparison. |
+| `kernel/substitution.py` | Capture-avoiding `lift`, `lower`, `instantiate`, `replace_var`, occurs checks. |
+| `kernel/context.py` | `LocalContext` / `LocalDecl`: the hypothesis stack; pushing a binder lifts existing entries. |
+| `kernel/environment.py` | `Environment` and the declaration kinds (`DefDecl`, `TheoremDecl`, `AxiomDecl`, `InductiveDecl`, `ConstructorDecl`, `RecursorDecl`); dependency and axiom-footprint queries. |
+| `kernel/reduction.py` | `Reducer`: weak-head normal form and full normal form with beta/delta/iota/zeta steps and a fuel limit. |
+| `kernel/conversion.py` | `Converter`: definitional equality (reduction, eta, universe-aware comparison, metavariable assignment, budget). |
+| `kernel/typecheck.py` | `TypeChecker`: bidirectional inference/checking, declaration validation, `KernelError`. |
+| `kernel/inductives.py` | Inductive declaration validation, strict positivity, the singleton rule, recursor generation. |
+| `kernel/recursion.py` | Rejects direct self-reference in definitions; recursion must go through a recursor. |
+| `kernel/certificates.py` | Serialisable `ProofCertificate` plus independent re-validation. |
+
+The trust argument and the specific checks are described in
+[trusted_computing_base.md](trusted_computing_base.md); the type rules are
+in [type_theory.md](type_theory.md).
+
+## The untrusted layers
+
+### Front end and module system
+
+- `frontend/diagnostics.py` defines structured `Diagnostic` values with
+  source locations, expected/actual information and resolution hints.
+- `frontend/python_ast.py` translates the Python expression subset used in
+  `@theorem` bodies into kernel expressions. Anything outside the subset is
+  rejected with a diagnostic, never silently ignored.
+- `modules/__init__.py` loads a Python file as a PyLean module, records the
+  declarations it added, hashes the source together with
+  `KERNEL_VERSION`, tracks imports and detects circular imports.
+
+### Elaboration
+
+- `elaboration/metavariables.py` implements `MetaContext`: expected types,
+  assignments and an occurs check.
+- `elaboration/unification.py` implements first-order unification of
+  application spines, metavariable assignment, Miller pattern unification
+  and structural descent through lambdas and Pis. Outside the pattern
+  fragment it reports failure rather than guessing.
+
+### Tactics
+
+`tactics/engine.py` maintains a `ProofState`: a list of goals, each a
+metavariable with a local context and a target type. Tactics transform the
+state and assign metavariables. `ProofRunner.run` finishes by
+instantiating every metavariable and handing the proof term to the kernel.
+The available tactics are `intro`, `intros`, `exact`, `assumption`,
+`apply`, `rfl`/`refl`, `constructor`, `exfalso`, `contradiction`, `have`,
+`show`, `cases`, `induction`, `rewrite`, `trivial`, `simp`, `tauto`,
+`norm_num`, `split`, `left` and `right`.
+
+### Automation
+
+- `automation/simplifier.py` applies registered `@simp` lemmas as
+  proof-producing rewrites and closes with `rfl` or `assumption`.
+- `automation/tauto.py` is a bounded intuitionistic propositional search
+  (`MAX_DEPTH = 12`) built from ordinary tactics.
+- `automation/arithmetic.py` normalises closed `Nat` subterms
+  (`MAX_NUMERAL = 4096`) and proves the result by reflexivity.
+- `automation/search.py` searches tactic sequences with `SearchLimits`
+  (`max_depth=12`, `max_states=5000`, `max_time_s=20.0`; depth-first,
+  breadth-first or iterative deepening). Only a completed search whose term
+  passes the kernel counts.
+
+### Solvers (optional)
+
+`solvers/__init__.py` is a registry with optional `z3` and `sympy`
+backends. A solver answer is **not** a proof: results are reported as
+`UNVERIFIED (solver)` and `solvers/certificate.py` has no certificate
+reconstruction for any backend, so a solver answer never enters the
+environment. Both dependencies are optional; PyLean works without them.
+
+### Program verification
+
+`verification/` is a separate pipeline, not the kernel:
+
+1. `vc_generator.py` extracts `@requires` / `@ensures` / `@invariant`
+   contracts and translates function bodies (a small Python subset) into
+   statements.
+2. `weakest_precondition.py` computes `wp(stmt, Q)`, collects proof
+   obligations and safety obligations (division by zero, list bounds, loop
+   invariants and variants).
+3. `discharge.py` tries constant evaluation, kernel-backed linear `Nat`
+   reasoning, then optional external solvers. Only the first two produce
+   `VERIFIED`; solver answers are `UNVERIFIED (solver)`; the rest stay
+   `FAILED`.
+
+`verification/semantics.py` is deliberately independent of the kernel term
+language: program verification models Python integers, mutation, floor
+division and exceptions in its own symbolic language.
+
+### Interactive tools and CLI
+
+- `interactive/repl.py` drives a proof state line by line and prints a
+  final kernel verdict.
+- `interactive/pretty.py` renders expressions, contexts and goals.
+- `cli/main.py` exposes `check`, `prove`, `interactive`, `inspect`,
+  `inspect-axioms`, `search`, `normalize`, `verify-program`, `report` and
+  `version` (see [CLI.md](CLI.md)).
+- `api.py` provides `@theorem`, `@prove`, `@simp`, `@inductive`,
+  `axiom`, `declare_def` and the default environment.
+
+## End-to-end: checking a theorem file
+
+1. `pylean check file.py` resets the default environment to a fresh
+   standard library.
+2. `ModuleManager.load` executes the file with that environment active.
+3. `@theorem` translates the annotated Python function into a `Pi`
+   telescope ending in a kernel proposition and validates that the
+   statement is a type. The theorem is **not** added to the environment.
+4. `@prove` runs the proof function through `ProofRunner`, which executes
+   tactics and then kernel-checks the resulting proof term.
+5. Only on success is a `TheoremDecl` added to the environment; the CLI
+   prints the collected declarations.
+
+## Fail-closed inventory
+
+| Failure | Behaviour |
+| --- | --- |
+| Reduction fuel exhausted | `ReductionError` |
+| Conversion budget exhausted | reported "not equal" |
+| Unassigned metavariable in a proof term | `KernelError` (kind `meta`) |
+| Tactic bug / impossible goal | `TacticError`, or a kernel rejection |
+| Search limit / timeout | no proof (`SearchResult.success == False`) |
+| Solver answer without certificate | `UNVERIFIED (solver)` |
+| Certificate kernel-version or axiom-footprint mismatch | rejected |
+| Malformed input | structured diagnostic or `KernelError` |
+
+## Tests
+
+The suite mirrors the architecture: `tests/kernel/` covers the trusted
+core, `tests/soundness/` contains adversarial and rejection tests,
+`tests/tactics/`, `tests/automation/`, `tests/elaboration/`,
+`tests/frontend/`, `tests/verification/`, `tests/solvers/`,
+`tests/modules/`, `tests/interactive/` and `tests/cli/` cover the
+untrusted layers. See [../CONTRIBUTING.md](../CONTRIBUTING.md) for how to
+run them.

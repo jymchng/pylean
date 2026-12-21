@@ -1,0 +1,215 @@
+# Command line
+
+The `pylean` command is installed from `pyproject.toml`
+(`pylean = "pylean.cli.main:main"`). Running it without a subcommand prints
+the help text.
+
+```
+usage: pylean [-h]
+              {check,prove,interactive,inspect,inspect-axioms,search,normalize,verify-program,report,version} ...
+```
+
+All examples below are real output from PyLean 0.9.0. Commands that reach
+the standard library start from the default environment built by
+`pylean.stdlib.build_stdlib()`.
+
+## `pylean check FILE`
+
+Loads a Python module through the module system, elaborates every
+`@theorem`, runs every `@prove`, and prints the declarations that were
+added to the environment.
+
+```bash
+pylean check thms.py
+```
+
+```
+checked 1 declaration(s):
+  eq_refl_nat
+```
+
+A kernel rejection is printed to standard error and exits with status 1:
+
+```
+KERNEL ERROR:
+KERNEL ERROR (type): type mismatch
+  ...
+```
+
+## `pylean prove FILE`
+
+Checks theorem/proof pairs in a file. In 0.9.0 this is an alias for
+`pylean check`: both run the same module loader and kernel checking.
+
+```bash
+pylean prove thms.py
+```
+
+## `pylean interactive [FILE]`
+
+Starts a REPL session (`pylean.interactive.repl.InteractiveSession`). With
+a file argument the file is loaded first and the last proven theorem is
+used as the starting goal; without one the session starts from the
+standard-library goal `forall n : Nat, n + 0 = n`.
+
+```
+pylean> intro
+pylean> induction n
+pylean> simp
+```
+
+Each line is a tactic. The session prints goals and hypotheses and ends
+with a kernel verdict. Type `q`, `quit` or `exit` (or press `Ctrl-D`) to
+leave.
+
+## `pylean inspect NAME`
+
+Shows a declaration from the default environment:
+
+```bash
+pylean inspect Nat.add
+```
+
+```
+name:      Nat.add
+kind:      def
+type:      Nat -> Nat -> Nat
+value:     fun (a : Nat) => fun (b : Nat) => (Nat.rec.{1} fun (_n : Nat) => Nat b fun (n : Nat) => fun (ih : Nat) => (Nat.succ ih) a)
+depends on: Nat, Nat.succ, Nat, Nat.rec
+```
+
+`kind` is one of `def`, `theorem`, `axiom`, `inductive`, `constructor` or
+`recursor`. Unknown names print `unknown declaration: NAME` and exit 1.
+
+## `pylean inspect-axioms NAME`
+
+Prints the transitive axiom footprint of a declaration:
+
+```bash
+pylean inspect-axioms Nat.add
+```
+
+```
+Nat.add depends on no axioms
+```
+
+When a theorem does use axioms, each one is listed, one per line. This is
+the same footprint recorded in proof certificates.
+
+## `pylean search PATTERN`
+
+Case-insensitive substring search over the names in the default
+environment:
+
+```bash
+pylean search Nat.add
+```
+
+```
+Nat.add
+(1 match(es))
+```
+
+## `pylean normalize EXPR`
+
+Normalises a closed numeric expression. The parser accepts decimal
+literals, `+`, `*`, `Nat.zero` and `Nat.succ`; the result is printed as a
+unary `Nat.succ` numeral.
+
+```bash
+pylean normalize "2 + 3"
+```
+
+```
+(Nat.succ (Nat.succ (Nat.succ (Nat.succ (Nat.succ Nat.zero)))))
+```
+
+Unparseable input prints `could not parse the expression` and exits 1.
+
+## `pylean verify-program FILE`
+
+Imports a Python file, finds functions decorated with `@contract`, and
+verifies them:
+
+```python
+# increment.py
+from pylean.verification.vc_generator import contract, requires, ensures
+
+@contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result == x + 1)
+def increment(x: int) -> int:
+    y = x + 1
+    return y
+```
+
+```bash
+pylean verify-program increment.py
+```
+
+```
+Verification Report
+===================
+
+Function: increment
+
+Obligations:
+  [VERIFIED] postcondition: ((0 <= x) -> ((x + 1) == (x + 1)))
+         linear identity over Nat (kernel-checked)
+
+Kernel:  all generated proofs independently verified.
+Result:  VERIFIED
+```
+
+The file is imported to discover decorated functions, so its top-level
+code runs -- only point this command at files you trust. Contract
+expressions themselves are translated from their AST, not executed as
+evidence.
+
+Exit status is 0 when every function verifies, 1 otherwise. A file with
+no `@contract` functions prints `no @contract functions found in FILE`.
+
+## `pylean report FILE [--json]`
+
+The same verification run with a machine-readable output option:
+
+```bash
+pylean report increment.py --json
+```
+
+```json
+[
+  {
+    "function": "increment",
+    "verified": true,
+    "obligations": [
+      {
+        "kind": "postcondition",
+        "status": "VERIFIED",
+        "formula": "Implies(left=Le(left=IntVal(value=0), right=Var(name='x')), right=Eq(left=Add(left=Var(name='x'), right=IntVal(value=1)), right=Add(left=Var(name='x'), right=IntVal(value=1))))"
+      }
+    ]
+  }
+]
+```
+
+Without `--json` it prints the same human-readable report as
+`verify-program`.
+
+## `pylean version`
+
+```bash
+pylean version
+```
+
+```
+PyLean 0.9.0
+```
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success (checked, verified, or informational output) |
+| 1 | Kernel error, loading error, failed verification, or unknown declaration |
+| 2 | argparse usage error (unknown command or missing argument) |

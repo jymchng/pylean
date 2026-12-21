@@ -1,0 +1,250 @@
+"""Weakest-precondition calculus for the verified Python subset.
+
+Statements are a small imperative language.  ``wp(stmt, Q)`` computes the
+weakest precondition symbolically.  Loops require explicit invariants
+(passed as ``invariant`` clauses) -- the generator never assumes
+termination: total correctness requires a separate variant obligation.
+
+Python semantics modelled:
+
+* unbounded integers (arbitrary precision, as in real Python),
+* floor division / modulo with the Python sign convention,
+* division and modulo by zero raise ``ZeroDivisionError`` (a safety
+  obligation is generated for the divisor),
+* subscript on a list of known length raises ``IndexError`` for out-of
+  range indices (a bounds obligation is generated).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+from pylean.verification import semantics as _sem
+from pylean.verification.semantics import (
+    Sym,
+    And,
+    Or,
+    Not,
+    Implies,
+    Eq,
+    Le,
+    Lt,
+    BoolVal,
+    IntVal,
+    Var,
+    ListLen,
+    c,
+    free_vars,
+    subst,
+    simplify,
+    to_string,
+)
+
+Add = _sem.Add
+Sub = _sem.Sub
+Mul = _sem.Mul
+FloorDiv = _sem.FloorDiv
+Mod = _sem.Mod
+ListElem = _sem.ListElem
+Neg = _sem.Neg
+
+
+# ---------------------------------------------------------------------------
+# statements
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Assign:
+    name: str
+    value: Sym
+
+
+@dataclass
+class AugAssign:
+    name: str
+    op: str            # "+", "-", "*", "//", "%"
+    value: Sym
+
+
+@dataclass
+class If:
+    cond: Sym
+    then: List
+    orelse: List
+
+
+@dataclass
+class While:
+    cond: Sym
+    body: List
+    invariant: Sym
+    variant: Optional[Sym] = None     # termination measure (decreases)
+
+
+@dataclass
+class Assert:
+    cond: Sym
+    message: str = ""
+
+
+@dataclass
+class Return:
+    value: Sym
+
+
+@dataclass
+class Fail:                        # an unsupported construct
+    reason: str
+
+
+def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
+    """Weakest precondition of a statement list w.r.t. postcondition ``Q``.
+
+    Returns ``(wp, side_obligations)`` where side obligations are the
+    safety conditions (division by zero, index bounds) encountered.
+    """
+    obligations: List[Tuple[str, Sym]] = []
+    result = _wp_seq(stmts, Q, obligations)
+    return result, obligations
+
+
+def _wp_seq(stmts: List, Q: Sym, obligations) -> Sym:
+    result = Q
+    for stmt in reversed(stmts):
+        result = _wp(stmt, result, obligations)
+    return simplify(result)
+
+
+def _wp(stmt, Q: Sym, obligations) -> Sym:
+    if isinstance(stmt, Assign):
+        return simplify(subst(Q, {stmt.name: stmt.value}))
+
+    if isinstance(stmt, AugAssign):
+        op_fn = {"+": Add_of, "-": lambda a, b: a - b, "*": lambda a, b: a * b,
+                 "//": lambda a, b: a // b, "%": lambda a, b: a % b}[stmt.op]
+        value = c(op_fn(Var(stmt.name), stmt.value))
+        return simplify(subst(Q, {stmt.name: value}))
+
+    if isinstance(stmt, If):
+        then_wp = _wp_seq(stmt.then, Q, obligations)
+        else_wp = _wp_seq(stmt.orelse, Q, obligations)
+        return simplify(Or(Implies(stmt.cond, then_wp),
+                           Implies(Not(stmt.cond), else_wp)))
+
+    if isinstance(stmt, While):
+        # invariant init:   I  must hold before the loop
+        # invariant preservation:  I and cond -> wp(body, I)
+        # exit:             I and not cond -> Q
+        inv = stmt.invariant
+        body_wp = _wp_seq(stmt.body, inv, obligations)
+        preserve = simplify(Implies(And(inv, stmt.cond), body_wp))
+        obligations.append(("loop invariant preservation", preserve))
+        if stmt.variant is not None:
+            # termination: the variant strictly decreases and stays >= 0
+            decrease = simplify(Implies(
+                And(inv, stmt.cond),
+                And(Le(IntVal(0), stmt.variant),
+                    Lt(stmt.variant,
+                       subst(stmt.variant, _read_only(stmt.body))))))
+            obligations.append(("termination variant", decrease))
+        return simplify(And(inv, Implies(Not(stmt.cond), Q)))
+
+    if isinstance(stmt, Assert):
+        obligations.append(("assertion " + (stmt.message or ""),
+                            simplify(Implies(_TRUE, stmt.cond))))
+        return simplify(And(stmt.cond, Q))
+
+    if isinstance(stmt, Return):
+        return simplify(subst(Q, {"__result__": stmt.value}))
+
+    if isinstance(stmt, Fail):
+        obligations.append(("unsupported construct", BoolVal(False)))
+        return Q
+
+    raise TypeError("unknown statement: " + repr(stmt))
+
+
+def Add_of(a, b):
+    from pylean.verification.semantics import Add as SAdd
+    return SAdd(a, b) if isinstance(a, Sym) else a
+
+
+def _read_only(body: List) -> Dict[str, Sym]:
+    """A self-mapping for variables not assigned in the body (approximated
+    conservatively: variables assigned anywhere are NOT mapped, so the
+    variant obligation references them symbolically)."""
+    assigned = set()
+
+    def walk(stmts):
+        for s in stmts:
+            if isinstance(s, (Assign, AugAssign)):
+                assigned.add(s.name)
+            elif isinstance(s, If):
+                walk(s.then)
+                walk(s.orelse)
+            elif isinstance(s, While):
+                walk(s.body)
+
+    walk(body)
+    return {name: Var(name) for name in assigned}
+
+
+_TRUE = BoolVal(True)
+
+
+def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
+    """Collect division-by-zero and index-bounds obligations."""
+    obligations: List[Tuple[str, Sym]] = []
+
+    def walk(stmts, guard: Sym):
+        for s in stmts:
+            if isinstance(s, Assign):
+                _expr_safety(s.value, guard, obligations)
+            elif isinstance(s, AugAssign):
+                if s.op in ("//", "%"):
+                    if not _is_nonzero(s.value):
+                        obligations.append((
+                            "division safety",
+                            simplify(Implies(guard,
+                                             Not(Eq(s.value, IntVal(0)))))))
+                _expr_safety(s.value, guard, obligations)
+            elif isinstance(s, If):
+                walk(s.then, simplify(And(guard, s.cond)))
+                walk(s.orelse, simplify(And(guard, Not(s.cond))))
+            elif isinstance(s, While):
+                walk(s.body, simplify(And(guard, And(s.invariant, s.cond))))
+            elif isinstance(s, Assert):
+                pass
+            elif isinstance(s, Return):
+                _expr_safety(s.value, guard, obligations)
+
+    walk(stmts, BoolVal(True))
+    return obligations
+
+
+def _is_nonzero(e: Sym) -> bool:
+    from pylean.verification.semantics import IntVal
+    return isinstance(e, IntVal) and e.value != 0
+
+
+def _expr_safety(e: Sym, guard: Sym, obligations) -> None:
+    if isinstance(e, (FloorDiv, Mod)):
+        if not _is_nonzero(e.right):
+            obligations.append((
+                "division safety",
+                simplify(Implies(guard, Not(Eq(e.right, IntVal(0)))))))
+        _expr_safety(e.left, guard, obligations)
+        _expr_safety(e.right, guard, obligations)
+    elif isinstance(e, ListElem):
+        obligations.append((
+            "index bounds",
+            simplify(Implies(guard,
+                             And(Le(IntVal(0), e.index),
+                                 Lt(e.index, ListLen(e.name)))))))
+        _expr_safety(e.index, guard, obligations)
+    elif isinstance(e, (Add, Sub, Mul, Eq, Lt, Le, And, Or)):
+        _expr_safety(e.left, guard, obligations)
+        _expr_safety(e.right, guard, obligations)
+    elif isinstance(e, (Neg, Not)):
+        _expr_safety(e.inner, guard, obligations)

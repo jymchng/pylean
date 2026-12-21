@@ -38,3 +38,6 @@ jobs:
 
       - name: Test
         run: python -m pytest
+
+      - name: Examples
+        run: python examples/run_examples.py

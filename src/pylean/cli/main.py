@@ -5,8 +5,8 @@ Commands::
     pylean check file.py [--json] elaborate and check all theorems in a file
     pylean prove file.py [--json] check statements, then theorem/proof pairs
     pylean interactive [file.py]  start an interactive proof session
-    pylean inspect NAME           show a declaration and its dependencies
-    pylean inspect-axioms NAME    list the axiom footprint of a theorem
+    pylean inspect NAME [--json]  show a declaration and its dependencies
+    pylean inspect-axioms NAME [--json]  list the axiom footprint of a theorem
     pylean search PATTERN         search declarations by name
     pylean normalize EXPR         normalise a numeric expression
     pylean verify-program file.py verify contract-annotated functions
@@ -270,6 +270,15 @@ def cmd_inspect(args) -> int:
     except KeyError:
         print("unknown declaration: " + args.name, file=sys.stderr)
         return 1
+    deps = env.direct_dependencies(decl.name)
+    if getattr(args, "json", False):
+        _emit_json({
+            "name": decl.name,
+            "kind": decl.kind.value,
+            "type": pretty(decl.type),
+            "dependencies": deps,
+        })
+        return 0
     print("name:      " + decl.name)
     print("kind:      " + decl.kind.value)
     if decl.levels:
@@ -278,7 +287,6 @@ def cmd_inspect(args) -> int:
     value = getattr(decl, "value", None)
     if value is not None:
         print("value:     " + pretty(value)[:400])
-    deps = env.direct_dependencies(decl.name)
     if deps:
         print("depends on: " + ", ".join(deps))
     return 0
@@ -292,6 +300,15 @@ def cmd_inspect_axioms(args) -> int:
     except KeyError:
         print("unknown declaration: " + args.name, file=sys.stderr)
         return 1
+    if getattr(args, "json", False):
+        # transitive_axioms already walks the whole dependency graph, so the
+        # list is the transitive footprint and the flag says so.
+        _emit_json({
+            "name": args.name,
+            "axioms": list(axioms),
+            "transitive": True,
+        })
+        return 0
     if axioms:
         print("axiom footprint of %s:" % args.name)
         for a in axioms:
@@ -443,10 +460,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("inspect", help="inspect a declaration")
     p.add_argument("name")
+    p.add_argument("--json", action="store_true",
+                   help="print a machine-readable result")
     p.set_defaults(fn=cmd_inspect)
 
     p = sub.add_parser("inspect-axioms", help="axiom footprint of a theorem")
     p.add_argument("name")
+    p.add_argument("--json", action="store_true",
+                   help="print a machine-readable result")
     p.set_defaults(fn=cmd_inspect_axioms)
 
     p = sub.add_parser("search", help="search declarations")

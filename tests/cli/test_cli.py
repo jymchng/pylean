@@ -569,6 +569,97 @@ def test_inspect_unknown_declaration(capsys):
     assert "unknown declaration: no_such_decl_xyz" in capsys.readouterr().err
 
 
+def test_build_parser_inspect_json_flags():
+    """``--json`` is optional and defaults to off for both inspect commands."""
+    parser = build_parser()
+    assert parser.parse_args(["inspect", "Nat.zero"]).json is False
+    assert parser.parse_args(["inspect", "Nat.zero", "--json"]).json is True
+    assert parser.parse_args(["inspect-axioms", "add_zero"]).json is False
+    assert parser.parse_args(["inspect-axioms", "add_zero", "--json"]).json is True
+
+
+def test_inspect_human_output_is_unchanged(capsys):
+    """Without --json the text is exactly what it always was."""
+    assert main(["inspect", "Nat.zero"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ("name:      Nat.zero\n"
+                            "kind:      constructor\n"
+                            "type:      Nat\n"
+                            "depends on: Nat\n")
+    assert captured.err == ""
+
+
+def test_inspect_json_constructor(capsys):
+    """--json emits one object with name, kind, type and dependencies."""
+    assert main(["inspect", "Nat.zero", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert json.loads(captured.out) == {
+        "name": "Nat.zero",
+        "kind": "constructor",
+        "type": "Nat",
+        "dependencies": ["Nat"],
+    }
+
+
+def test_inspect_json_theorem_reports_dependencies(capsys):
+    assert main(["inspect", "add_zero", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["name"] == "add_zero"
+    assert payload["kind"] == "theorem"
+    assert payload["type"].startswith("Nat ->")
+    assert "Nat.add" in payload["dependencies"]
+
+
+def test_inspect_json_unknown_declaration(capsys):
+    """An unknown name is a clear error and exit 1, not a traceback."""
+    assert main(["inspect", "no_such_decl_xyz", "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "unknown declaration: no_such_decl_xyz" in captured.err
+
+
+def test_inspect_axioms_human_output_is_unchanged(capsys):
+    assert main(["inspect-axioms", "add_zero"]) == 0
+    assert capsys.readouterr().out == "add_zero depends on no axioms\n"
+
+
+def test_inspect_axioms_json_without_axioms(capsys):
+    assert main(["inspect-axioms", "add_zero", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert json.loads(captured.out) == {
+        "name": "add_zero",
+        "axioms": [],
+        "transitive": True,
+    }
+
+
+def test_inspect_axioms_json_reports_the_footprint(monkeypatch, capsys):
+    from pylean import api
+    from pylean.kernel import AxiomDecl, Sort, TypeChecker, level_zero
+
+    env = api.reset_environment()
+    axiom = AxiomDecl("some_axiom", (), Sort(level_zero()), "for tests")
+    TypeChecker(env).check_declaration(axiom)
+    env.add(axiom)
+    monkeypatch.setattr(api, "_DEFAULT_ENV", env)
+
+    assert main(["inspect-axioms", "some_axiom", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "name": "some_axiom",
+        "axioms": ["some_axiom"],
+        "transitive": True,
+    }
+
+
+def test_inspect_axioms_json_unknown_declaration(capsys):
+    assert main(["inspect-axioms", "no_such_decl_xyz", "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "unknown declaration: no_such_decl_xyz" in captured.err
+
+
 def test_inspect_axioms_without_axioms(capsys):
     """A kernel-proven theorem has an empty axiom footprint."""
     assert main(["inspect-axioms", "add_zero"]) == 0

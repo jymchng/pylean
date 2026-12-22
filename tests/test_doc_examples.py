@@ -111,7 +111,12 @@ def test_python_example_runs(block, tmp_path):
     env = dict(os.environ)
     env["PYTHONPATH"] = str(ROOT / "src") + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    proc = subprocess.run([sys.executable, "-c", block.body],
+    # Run the block from a real file rather than `-c`: the verification front
+    # end reads the decorated function's source (inspect.getsource), which has
+    # nothing to read back from a `-c` command string on Python 3.12.
+    script = tmp_path / "example.py"
+    script.write_text(block.body)
+    proc = subprocess.run([sys.executable, str(script)],
                           cwd=tmp_path, env=env, text=True,
                           capture_output=True, timeout=300)
     assert proc.returncode == 0, (

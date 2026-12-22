@@ -1,0 +1,154 @@
+"""Tests for ``pylean certificate-verify`` (pylean.cli.main).
+
+A certificate document is produced by the API (``make_certificate`` then
+``ProofCertificate.to_dict``), written to a JSON file, and fed back to the
+command.  The valid one must verify; any tampering -- the proof term, the
+recorded axiom footprint, the kernel version -- or a malformed document
+must be rejected with exit status 1.
+"""
+import json
+
+import pytest
+
+from pylean.cli.main import main
+from pylean.cli.certificate import parse_term
+from pylean.kernel import (
+    App,
+    Const,
+    DeclarationKind,
+    Lam,
+    Pi,
+    Var,
+    level_one,
+    make_certificate,
+)
+from pylean.stdlib import build_stdlib
+from pylean.version import KERNEL_VERSION
+
+
+def _statement():
+    Nat = Const("Nat")
+    return Pi("n", Nat,
+              App(App(App(Const("Eq", (level_one(),)), Nat), Var(0)), Var(0)))
+
+
+def _proof():
+    Nat = Const("Nat")
+    return Lam("n", Nat,
+               App(App(Const("Eq.refl", (level_one(),)), Nat), Var(0)))
+
+
+@pytest.fixture()
+def certificate(tmp_path):
+    """The API's own document for ``forall n : Nat, n = n``."""
+    cert = make_certificate(build_stdlib(), "my_refl", _statement(), _proof())
+    path = tmp_path / "certificate.json"
+    path.write_text(json.dumps(cert.to_dict()), encoding="utf-8")
+    return path
+
+
+def _tampered(certificate, tmp_path, **changes):
+    doc = json.loads(certificate.read_text(encoding="utf-8"))
+    doc.update(changes)
+    path = tmp_path / "tampered.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def test_certificate_verify_accepts_a_valid_certificate(certificate, capsys):
+    """A document straight from the API is independently re-validated."""
+    assert main(["certificate-verify", str(certificate)]) == 0
+    captured = capsys.readouterr()
+    assert "certificate: my_refl" in captured.out
+    assert "axioms: none" in captured.out
+    assert "kernel version: " + KERNEL_VERSION in captured.out
+    assert "result: VERIFIED" in captured.out
+    assert captured.err == ""
+
+
+def test_certificate_verify_rejects_a_changed_term(certificate, tmp_path,
+                                                   capsys):
+    """A proof term that no longer proves the statement is rejected."""
+    path = _tampered(certificate, tmp_path, proof_term="Nat.zero")
+    assert main(["certificate-verify", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "result: REJECTED" in out
+    assert "kernel rejected the proof term" in out
+
+
+def test_certificate_verify_rejects_a_changed_footprint(certificate, tmp_path,
+                                                         capsys):
+    """A recorded axiom the kernel does not compute is rejected."""
+    path = _tampered(certificate, tmp_path, axioms=["phantom_axiom"])
+    assert main(["certificate-verify", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "result: REJECTED" in out
+    assert "axiom footprint mismatch" in out
+
+
+def test_certificate_verify_rejects_a_changed_kernel_version(certificate,
+                                                              tmp_path,
+                                                              capsys):
+    """A certificate from another kernel version is not trusted."""
+    path = _tampered(certificate, tmp_path,
+                     kernel_version="pylean-kernel-999")
+    assert main(["certificate-verify", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "result: REJECTED" in out
+    assert "kernel version mismatch" in out
+
+
+def test_certificate_verify_rejects_malformed_documents(tmp_path, capsys):
+    """Broken JSON and a document missing its terms are clear errors."""
+    broken = tmp_path / "broken.json"
+    broken.write_text("{ not json", encoding="utf-8")
+    assert main(["certificate-verify", str(broken)]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("CERTIFICATE ERROR:")
+    assert "not valid JSON" in err
+
+    incomplete = tmp_path / "incomplete.json"
+    incomplete.write_text(json.dumps({"name": "x"}), encoding="utf-8")
+    assert main(["certificate-verify", str(incomplete)]) == 1
+    err = capsys.readouterr().err
+    assert "no 'statement' field" in err
+
+
+def test_certificate_verify_json_is_one_object(certificate, capsys):
+    """--json prints exactly one object with the documented fields."""
+    assert main(["certificate-verify", str(certificate), "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload == {
+        "file": str(certificate),
+        "ok": True,
+        "name": "my_refl",
+        "axioms": [],
+        "kernel_version": KERNEL_VERSION,
+        "error": None,
+    }
+
+
+def test_certificate_verify_json_rejection(certificate, tmp_path, capsys):
+    """A rejected certificate is ok=false in JSON, with the reason."""
+    path = _tampered(certificate, tmp_path, axioms=["phantom_axiom"])
+    assert main(["certificate-verify", str(path), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["name"] == "my_refl"
+    assert payload["axioms"] == ["phantom_axiom"]
+    assert "axiom footprint mismatch" in payload["error"]
+
+
+def test_terms_round_trip_through_the_text_rendering():
+    """Every stdlib statement and proof survives to_string -> parse_term.
+
+    The document only carries text, so the reader must reproduce exactly
+    the rendering it was given for every node shape the library uses.
+    """
+    env = build_stdlib()
+    for decl in env.of_kind(DeclarationKind.THEOREM):
+        for term in (decl.type, decl.value):
+            text = term.to_string()
+            assert parse_term(text).to_string() == text, decl.name

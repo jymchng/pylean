@@ -14,6 +14,8 @@ Commands::
     pylean verify-program file.py [--json]
                                  verify contract-annotated functions
     pylean report file.py         verification report (JSON with --json)
+    pylean certificate-verify file.json [--json]
+                                 re-validate a serialised proof certificate
     pylean version                print the version
 """
 
@@ -485,6 +487,69 @@ def cmd_version(args) -> int:
     return 0
 
 
+def cmd_certificate_verify(args) -> int:
+    """Re-validate a serialised proof certificate with the kernel.
+
+    The document is read and parsed first (a malformed one never reaches
+    the kernel), then handed to ``check_certificate`` against a fresh
+    standard library.  Any rejection is exit 1: a certificate is either
+    independently verified or it is not.
+    """
+    from pylean.api import reset_environment
+    from pylean.cli.certificate import CertificateError, load_certificate
+    from pylean.kernel.certificates import check_certificate
+
+    as_json = getattr(args, "json", False)
+    path = args.file
+
+    def fail(message: str, name=None, axioms=None, kernel_version=None):
+        payload = {
+            "file": path,
+            "ok": False,
+            "name": name,
+            "axioms": axioms or [],
+            "kernel_version": kernel_version,
+            "error": message,
+        }
+        if as_json:
+            _emit_json(payload)
+        else:
+            print("CERTIFICATE ERROR: " + message, file=sys.stderr)
+        return 1
+
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError as e:
+        return fail("cannot read " + path + ": " + str(e))
+    try:
+        cert = load_certificate(text)
+    except CertificateError as e:
+        return fail(str(e))
+
+    report = check_certificate(reset_environment(), cert)
+    payload = {
+        "file": path,
+        "ok": report.ok,
+        "name": cert.name,
+        "axioms": list(cert.axioms),
+        "kernel_version": cert.kernel_version,
+        "error": None if report.ok else report.message,
+    }
+    if as_json:
+        _emit_json(payload)
+    else:
+        print("certificate: " + cert.name)
+        print("  kernel version: " + cert.kernel_version)
+        axioms = list(cert.axioms)
+        print("  axioms: " + (", ".join(axioms) if axioms else "none"))
+        if report.ok:
+            print("  result: VERIFIED")
+        else:
+            print("  result: REJECTED: " + report.message)
+    return 0 if report.ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pylean",
@@ -542,6 +607,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("version", help="print the version")
     p.set_defaults(fn=cmd_version)
+
+    p = sub.add_parser("certificate-verify",
+                       help="re-validate a serialised proof certificate")
+    p.add_argument("file")
+    p.add_argument("--json", action="store_true",
+                   help="print the result as one JSON object")
+    p.set_defaults(fn=cmd_certificate_verify)
     return parser
 
 

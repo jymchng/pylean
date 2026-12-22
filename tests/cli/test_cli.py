@@ -61,6 +61,22 @@ def broken(:
 
 NO_DECL_MODULE = 'from pylean.api import theorem\n'
 
+FAILING_PROOF_MODULE = '''\
+from __future__ import annotations
+from pylean.api import theorem, prove
+from pylean.tactics import intro
+
+
+@theorem
+def incomplete(n: Nat):
+    return n == n
+
+
+@prove(incomplete)
+def incomplete_proof():
+    intro("n")
+'''
+
 GOOD_CONTRACT_MODULE = '''\
 from pylean.verification import contract, requires, ensures
 
@@ -264,6 +280,101 @@ def test_prove_behaves_like_check(tmp_path, capsys):
     assert "checked 1 declaration(s):" in capsys.readouterr().out
     assert main(["prove", bad]) == 1
     assert "KERNEL ERROR" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# check --json
+# ---------------------------------------------------------------------------
+
+
+def test_build_parser_check_json_flag():
+    """``--json`` is optional and defaults to off for check."""
+    parser = build_parser()
+    assert parser.parse_args(["check", "f.py"]).json is False
+    assert parser.parse_args(["check", "f.py", "--json"]).json is True
+
+
+def test_check_json_success(tmp_path, capsys):
+    """A checked file emits one JSON object with per-theorem status."""
+    path = _write(tmp_path, "good_json.py", GOOD_MODULE)
+    assert main(["check", path, "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["file"] == path
+    assert payload["ok"] is True
+    assert payload["theorems_checked"] == 1
+    assert payload["theorems"] == [{"name": "my_refl", "status": "ok"}]
+    assert payload["error"] is None
+
+
+def test_check_json_failing_proof(tmp_path, capsys):
+    """A rejected proof is reported as failed, with its error message."""
+    path = _write(tmp_path, "bad_proof.py", FAILING_PROOF_MODULE)
+    assert main(["check", path, "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["theorems_checked"] == 0
+    assert payload["theorems"] == [{"name": "incomplete",
+                                    "status": "failed"}]
+    assert "incomplete" in payload["error"]
+
+
+def test_check_json_kernel_error(tmp_path, capsys):
+    """An ill-typed statement keeps the KERNEL ERROR text in the JSON."""
+    path = _write(tmp_path, "kernel_json.py", KERNEL_ERROR_MODULE)
+    assert main(["check", path, "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["theorems"] == []
+    assert payload["error"].startswith("KERNEL ERROR:")
+
+
+def test_check_json_malformed_input(tmp_path, capsys):
+    """A file Python cannot parse yields ok=false and a generic error."""
+    path = _write(tmp_path, "broken_json.py", SYNTAX_ERROR_MODULE)
+    assert main(["check", path, "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["theorems_checked"] == 0
+    assert payload["theorems"] == []
+    assert payload["error"].startswith("ERROR: ")
+
+
+def test_check_json_nonexistent_file(tmp_path, capsys):
+    """A missing file is a failure object, not a crash or human text."""
+    missing = str(tmp_path / "does_not_exist.py")
+    assert main(["check", missing, "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["theorems"] == []
+    assert "No such file" in payload["error"]
+
+
+def test_check_json_does_not_change_exit_code(tmp_path, capsys):
+    """--json leaves the exit status exactly as the human mode has it."""
+    good = _write(tmp_path, "exit_good.py", GOOD_MODULE)
+    bad = _write(tmp_path, "exit_bad.py", KERNEL_ERROR_MODULE)
+    assert main(["check", good]) == 0
+    capsys.readouterr()
+    assert main(["check", good, "--json"]) == 0
+    capsys.readouterr()
+    assert main(["check", bad]) == 1
+    capsys.readouterr()
+    assert main(["check", bad, "--json"]) == 1
+
+
+def test_check_human_output_unchanged_without_json(tmp_path, capsys):
+    """Without --json the output is exactly the original human text."""
+    path = _write(tmp_path, "human.py", GOOD_MODULE)
+    assert main(["check", path]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "checked 1 declaration(s):\n  my_refl\n"
+    assert captured.err == ""
 
 
 # ---------------------------------------------------------------------------

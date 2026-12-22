@@ -40,18 +40,56 @@ class ModuleManager:
     def __init__(self, env: Environment) -> None:
         self.env = env
         self.modules: Dict[str, ModuleInfo] = {}
+        # The load stack: the module names and absolute paths currently being
+        # executed, outermost first. A module body that imports another
+        # PyLean module re-enters load() while its own file is still on the
+        # stack, so a path that is already here is a cycle. They are instance
+        # state, not class state: two managers never share a stack.
+        self._stack: List[str] = []
+        self._stack_paths: List[str] = []
+        # Every successfully loaded path, so a shared dependency reached
+        # through two importers is executed once (a diamond, not a cycle).
+        self._loaded_paths: Dict[str, ModuleInfo] = {}
 
     # ------------------------------------------------------------------
     def load(self, path: str, module_name: Optional[str] = None) -> ModuleInfo:
-        """Execute a Python module and record its declarations."""
+        """Execute a Python module and record its declarations.
+
+        A module body imports another PyLean module by calling
+        ``__pylean_manager__.load(...)`` - the manager is a global of every
+        module it executes - so ``load`` can re-enter itself. Two rules make
+        that recursion safe:
+
+        * a file already being loaded is a *cycle*: it raises
+          :class:`ModuleError` naming the chain of files instead of recursing
+          until Python's stack dies;
+        * a file already loaded is a *shared dependency*: the nested import
+          gets the recorded :class:`ModuleInfo` back and the module body is not
+          executed a second time. An explicit second ``load`` by the caller
+          (not from inside a module) is still an error.
+        """
         import os
         path = os.path.abspath(path)
         if module_name is None:
             module_name = os.path.splitext(os.path.basename(path))[0]
+        # circular import detection
+        at = -1
+        if module_name in self._stack:
+            at = self._stack.index(module_name)
+        elif path in self._stack_paths:
+            at = self._stack_paths.index(path)
+        if at >= 0:
+            chain = self._stack_paths[at:] + [path]
+            raise ModuleError("circular import detected: "
+                              + " -> ".join(chain))
         if module_name in self.modules:
+            if self._stack:
+                return self.modules[module_name]
             raise ModuleError("module already loaded: " + module_name)
-        # circular import detection: record the load stack
+        if path in self._loaded_paths and self._stack:
+            return self._loaded_paths[path]
         self._stack.append(module_name)
+        self._stack_paths.append(path)
         try:
             source = open(path, "r", encoding="utf-8").read()
             source_hash = hashlib.sha256(
@@ -60,6 +98,9 @@ class ModuleManager:
             spec = importlib.util.spec_from_file_location(
                 "pylean_module_" + module_name, path)
             module = importlib.util.module_from_spec(spec)
+            # A module body that imports another PyLean module needs a handle
+            # on the loader that is running it; this is that handle.
+            module.__pylean_manager__ = self
             sys.modules[spec.name] = module
             saved_env = _swap_env(self.env)
             try:
@@ -73,12 +114,12 @@ class ModuleManager:
             info = ModuleInfo(module_name, path, new_decls, imports,
                               source_hash)
             self.modules[module_name] = info
+            self._loaded_paths[path] = info
             self.env.add_module(module_name, new_decls)
             return info
         finally:
             self._stack.pop()
-
-    _stack: List[str] = []
+            self._stack_paths.pop()
 
     # ------------------------------------------------------------------
     def check_circular(self) -> List[str]:

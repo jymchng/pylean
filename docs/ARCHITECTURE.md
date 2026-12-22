@@ -83,7 +83,13 @@ in [type_theory.md](type_theory.md).
   rejected with a diagnostic, never silently ignored.
 - `modules/__init__.py` loads a Python file as a PyLean module, records the
   declarations it added, hashes the source together with
-  `KERNEL_VERSION`, tracks imports and detects circular imports.
+  `KERNEL_VERSION`, tracks imports and detects circular imports. A module
+  body imports another PyLean module through the `__pylean_manager__` global
+  it is executed with, so loading is re-entrant: a file already being loaded
+  is a cycle and raises `ModuleError` naming the chain of files (`circular
+  import detected: a.py -> b.py -> a.py`, which `pylean check` prints as
+  `ERROR: ...` and exits 1 on), while a file already loaded is a shared
+  dependency whose body runs once - a diamond is not a cycle.
 
 ### Elaboration
 

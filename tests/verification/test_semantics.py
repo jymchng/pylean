@@ -19,6 +19,7 @@ from pylean.verification.semantics import (
     FloorDiv,
     Implies,
     IntVal,
+    Ite,
     Le,
     ListElem,
     ListLen,
@@ -51,6 +52,12 @@ class TestConstructors:
         assert Var("x").name == "x"
         assert ListLen("xs").name == "xs"
         assert ListElem("xs", IntVal(0)).index == IntVal(0)
+
+    def test_ite_constructor(self):
+        node = Ite(Var("c"), IntVal(1), IntVal(2))
+        assert node.cond == Var("c")
+        assert node.then == IntVal(1)
+        assert node.orelse == IntVal(2)
 
     def test_node_repr(self):
         """Dataclass reprs expose the field values."""
@@ -208,6 +215,9 @@ class TestFreeVars:
         expr = ListElem("xs", Add(Var("i"), IntVal(1)))
         assert free_vars(expr) == ["i"]
 
+    def test_ite_recurses_into_all_three_parts(self):
+        assert free_vars(Ite(Var("c"), Var("a"), Var("b"))) == ["c", "a", "b"]
+
     def test_unknown_node_type_has_no_vars(self):
         assert free_vars(Sym()) == []
 
@@ -254,6 +264,11 @@ class TestSubst:
     def test_self_mapping_is_identity(self):
         expr = Mul(Var("n"), IntVal(2))
         assert subst(expr, {"n": Var("n")}) == expr
+
+    def test_ite_rebuilt(self):
+        expr = Ite(Var("c"), Var("a"), Var("b"))
+        assert subst(expr, {"a": IntVal(1), "b": IntVal(2)}) == \
+            Ite(Var("c"), IntVal(1), IntVal(2))
 
     def test_unknown_node_type_returned_as_is(self):
         node = Sym()
@@ -338,6 +353,17 @@ class TestSimplify:
         node = Implies(BoolVal(True), Var("p"))
         assert simplify(node) == node
 
+    def test_ite_folds_a_known_condition(self):
+        assert simplify(Ite(BoolVal(True), IntVal(1), IntVal(2))) == IntVal(1)
+        assert simplify(Ite(BoolVal(False), IntVal(1), IntVal(2))) == IntVal(2)
+
+    def test_ite_with_equal_branches_is_the_branch(self):
+        assert simplify(Ite(Var("c"), IntVal(1), IntVal(1))) == IntVal(1)
+
+    def test_ite_with_a_symbolic_condition_is_kept(self):
+        node = Ite(Var("c"), IntVal(1), IntVal(2))
+        assert simplify(node) == node
+
     def test_simplify_of_var_and_unknown_nodes(self):
         assert simplify(Var("x")) == Var("x")
         node = Sym()
@@ -374,6 +400,9 @@ class TestToString:
     def test_unary_operators(self):
         assert to_string(Neg(Var("x"))) == "(-x)"
         assert to_string(Not(Var("p"))) == "(not p)"
+
+    def test_ite_uses_the_python_spelling(self):
+        assert to_string(Ite(Var("c"), IntVal(1), IntVal(2))) == "(1 if c else 2)"
 
     def test_nested_expression(self):
         expr = And(Lt(IntVal(0), Var("x")), Eq(ListElem("xs", Var("i")), Mul(Var("x"), IntVal(2))))

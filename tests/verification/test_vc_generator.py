@@ -137,6 +137,27 @@ def assert_verified(x: int) -> int:
 
 
 @contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result == x)
+def ifexp_verified(x: int) -> int:
+    return x if x >= 0 else x
+
+
+@contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result == x)
+def ifexp_else_failed(x: int) -> int:
+    return x if x >= 0 else 0
+
+
+@contract
+@requires(lambda x: x >= 0 if x > 0 else x == 0)
+@ensures(lambda x, result: result == x)
+def ifexp_contract(x: int) -> int:
+    return x if x > 0 else 0
+
+
+@contract
 @ensures(lambda x, result: result == x)
 def assert_failed(x: int) -> int:
     assert x > 0
@@ -548,9 +569,14 @@ class TestLambdaTranslation:
         with pytest.raises(ValueError, match="unsupported call in contract"):
             translate_lambda(lambda x: len(x, x), {"x": X})
 
+    def test_translate_lambda_conditional_expression(self):
+        """`a if c else b` in a contract becomes an Ite value."""
+        result = translate_lambda(lambda x: x if x > 0 else 0 - x, {"x": X})
+        assert result == S.Ite(Lt(IntVal(0), X), X, S.Sub(IntVal(0), X))
+
     def test_translate_lambda_unsupported_expression(self):
-        with pytest.raises(ValueError, match="unsupported contract expression: IfExp"):
-            translate_lambda(lambda x: x if x > 0 else 0, {"x": X})
+        with pytest.raises(ValueError, match="unsupported contract expression: Attribute"):
+            translate_lambda(lambda x: x.real, {"x": X})
 
 
 # ---------------------------------------------------------------------------
@@ -1060,6 +1086,31 @@ class TestVerifyProgram:
         assert report.verified is True
         assert [o.status for o in report.obligations] == ["VERIFIED"]
         assert "Result:  VERIFIED" in report.render()
+
+    def test_conditional_expression_in_a_body_verifies(self):
+        """Both branches deliver x, so the split conjunction is discharged."""
+        report = verify_program(ifexp_verified)
+        assert report.verified is True
+        assert report.partially_verified is False
+        assert [o.status for o in report.obligations] == ["VERIFIED"]
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_conditional_expression_with_a_failing_else_branch_is_failed(self):
+        """The else branch returns 0, which cannot prove result == x: the
+        conjunction keeps that branch, so the report is FAILED, never
+        VERIFIED."""
+        report = verify_program(ifexp_else_failed)
+        assert report.verified is False
+        assert report.partially_verified is False
+        assert report.obligations[-1].status == "FAILED"
+        assert "Result:  FAILED (obligations remain unresolved)" in report.render()
+
+    def test_conditional_expression_in_a_contract_is_translated(self):
+        """A `requires` written as `a if c else b` reaches the analyzer as an
+        Ite, not as an unsupported-expression error."""
+        req = ifexp_contract.__pylean_requires__[0]
+        assert translate_lambda(req, {"x": X}) == S.Ite(
+            Lt(IntVal(0), X), Le(IntVal(0), X), Eq(X, IntVal(0)))
 
     def test_custom_discharger_status_is_recorded(self):
         def solver_discharger(formula):

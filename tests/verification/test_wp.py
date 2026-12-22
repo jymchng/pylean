@@ -15,6 +15,7 @@ from pylean.verification.semantics import (
     FloorDiv,
     Implies,
     IntVal,
+    Ite,
     Le,
     ListElem,
     ListLen,
@@ -152,6 +153,38 @@ class TestWpSimpleStatements:
         then_wp = And(Var("p"), Implies(Var("p"), Q))
         assert result == And(Implies(Var("c"), then_wp),
                              Implies(Not(Var("c")), Q))
+
+    def test_conditional_expression_splits_both_branches(self):
+        """wp(x := a if c else b, Q) is (c -> Q[a/x]) and (not c -> Q[b/x])."""
+        stmt = Assign("x", Ite(Var("c"), IntVal(1), IntVal(2)))
+        result, obligations = wp([stmt], Eq(Var("x"), IntVal(1)))
+        assert result == And(Implies(Var("c"), BoolVal(True)),
+                             Implies(Not(Var("c")), BoolVal(False)))
+        assert obligations == []
+
+    def test_conditional_expression_is_a_conjunction_not_a_disjunction(self):
+        """The rule must not collapse to `c or ...`, which drops a branch."""
+        result, _ = wp([Assign("x", Ite(Var("c"), IntVal(1), IntVal(2)))],
+                       Eq(Var("x"), IntVal(1)))
+        assert isinstance(result, And)
+        assert isinstance(result.left, Implies)
+        assert isinstance(result.right, Implies)
+
+    def test_conditional_expression_in_return(self):
+        result, _ = wp([Return(Ite(Var("c"), IntVal(1), IntVal(2)))],
+                       Eq(Var("__result__"), IntVal(1)))
+        assert result == And(Implies(Var("c"), BoolVal(True)),
+                             Implies(Not(Var("c")), BoolVal(False)))
+
+    def test_nested_conditional_expression(self):
+        stmt = Assign("x", Ite(Var("c"),
+                               Ite(Var("d"), IntVal(1), IntVal(2)),
+                               IntVal(3)))
+        result, _ = wp([stmt], Eq(Var("x"), IntVal(1)))
+        inner = And(Implies(Var("d"), BoolVal(True)),
+                    Implies(Not(Var("d")), BoolVal(False)))
+        assert result == And(Implies(Var("c"), inner),
+                             Implies(Not(Var("c")), BoolVal(False)))
 
     def test_fail_reports_an_unprovable_obligation(self):
         result, obligations = wp([Fail("no for loops")], Q)

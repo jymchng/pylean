@@ -36,6 +36,7 @@ from pylean.verification.semantics import (
     Var,
     IntVal,
     BoolVal,
+    Add,
     Eq,
     Le,
     Lt,
@@ -331,6 +332,8 @@ class _BodyTranslator:
             inv = self._while_invariant(s, scope)
             variant = self._while_variant(s, scope)
             return [While(cond, body, inv, variant)], scope
+        if isinstance(s, pyast.For):
+            return self.translate_for(s, scope), scope
         if isinstance(s, (pyast.Import, pyast.ImportFrom, pyast.Pass)):
             return [], scope
         raise ValueError("unsupported statement: " + type(s).__name__)
@@ -341,7 +344,79 @@ class _BodyTranslator:
             return sym.name
         return name
 
-    def _while_invariant(self, s: pyast.While, scope) -> Sym:
+    def translate_for(self, s: pyast.For, scope: Dict[str, Sym]) -> List:
+        """Translate ``for x in range(start, stop): BODY`` into a guarded loop.
+
+        The desugaring is the one Python documents for a two-argument
+        ``range``: a counter starts at ``start`` and ``x`` is bound to it,
+        the body runs while ``counter < stop``, and the counter advances by
+        one after it.  The counter is a fresh name of its own rather than
+        ``x`` itself, because the body may reassign ``x``; ``x`` inside the
+        body reads the counter.
+
+        The ``# invariant:`` comment convention is the one a ``while``
+        uses, read off the ``for`` statement's line, and the invariant is
+        translated in the loop's own scope so it can name ``x``.  The
+        counter's increment keeps the same name instead of a fresh one:
+        it is the last statement of the body, so no later statement reads
+        the old value, and the invariant - which names that counter - is
+        preserved by ``counter + 1`` instead of being handed back to
+        itself unchanged.
+        """
+        call = s.iter
+        if not (isinstance(call, pyast.Call)
+                and isinstance(call.func, pyast.Name)
+                and call.func.id == "range"):
+            raise ValueError("only `for .. in range(..)` loops are supported")
+        if not isinstance(s.target, pyast.Name):
+            raise ValueError("only a simple name as the `for` target is "
+                             "supported")
+        args = call.args
+        if len(args) == 1:
+            start: Sym = IntVal(0)
+            stop = _translate_expr(args[0], scope)
+        elif len(args) == 2:
+            start = _translate_expr(args[0], scope)
+            stop = _translate_expr(args[1], scope)
+        elif len(args) == 3:
+            raise ValueError("`range` with a step is not supported")
+        else:
+            raise ValueError("`range` takes one to three arguments")
+        counter = self.fresh("for_" + s.target.id)
+        inner = dict(scope)
+        inner[s.target.id] = Var(counter.name)
+        body = self.translate_list(s.body, inner)
+        # Python's `continue` in a `for` still advances the iterator, while a
+        # `while` body's continue would skip the increment at its end and spin
+        # forever. Put the increment in front of every `continue` (and after
+        # the body for the ordinary path) so the desugaring keeps Python's
+        # meaning; wp then checks the invariant against the advanced counter on
+        # the continue path too.
+        body = self._inject_increment(body, counter.name)
+        body = body + [Assign(counter.name,
+                              Add(Var(counter.name), IntVal(1)))]
+        inv = self._while_invariant(s, inner)
+        return [Assign(counter.name, start),
+                While(Lt(Var(counter.name), stop), body, inv)]
+
+    def _inject_increment(self, stmts: List, counter: str) -> List:
+        """Rewrite every `continue` that belongs to this loop into
+        `counter += 1; continue`."""
+        out = []
+        for s in stmts:
+            if isinstance(s, Continue):
+                out.append(Assign(counter, Add(Var(counter), IntVal(1))))
+                out.append(s)
+            elif isinstance(s, If):
+                out.append(If(s.cond,
+                              self._inject_increment(s.then, counter),
+                              self._inject_increment(s.orelse, counter)))
+            else:
+                # A nested loop owns its own `continue`; anything else has none.
+                out.append(s)
+        return out
+
+    def _while_invariant(self, s: pyast.stmt, scope) -> Sym:
         # invariants are attached as comments of the form
         #   # invariant: <expr>   (possibly several)
         invs = self._annotations(s)
@@ -364,7 +439,7 @@ class _BodyTranslator:
         return _translate_expr(pyast.parse(variants[0], mode="eval").body,
                                scope)
 
-    def _annotations(self, s: pyast.While, prefix: str = "invariant") -> List[str]:
+    def _annotations(self, s: pyast.stmt, prefix: str = "invariant") -> List[str]:
         """Recover ``# invariant: <expr>`` / ``# variant: <expr>`` comments
         attached to the statement at ``s.lineno`` (comments are not part of
         the AST; they are collected from the source by the tokenizer)."""

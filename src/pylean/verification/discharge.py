@@ -33,6 +33,10 @@ from pylean.verification.semantics import (
     Implies,
     IntVal,
     Var,
+    Add,
+    Sub,
+    Mul,
+    Neg,
     simplify,
     to_string,
     free_vars,
@@ -64,15 +68,19 @@ def default_discharger(formula: Sym) -> Tuple[str, str, List[str]]:
 
 def _is_trivially_valid(premise: Sym, conclusion: Sym) -> bool:
     """Very small check: goals already present in the premise, equality
-    goals whose sides are syntactically equal after simplification, or
-    implications whose conclusion is implied by a syntactically identical
-    premise."""
+    goals whose sides are syntactically equal after simplification, linear
+    inequalities that follow from the premise, or implications whose
+    conclusion is implied by a syntactically identical premise."""
     if _is_conjunct_of(premise, conclusion):
         return True
     if isinstance(conclusion, Eq):
         return simplify(conclusion.left) == simplify(conclusion.right)
-    if isinstance(conclusion, (Le, Lt)):
-        return False
+    if isinstance(conclusion, Le):
+        return _prove_inequality(premise,
+                                 conclusion.right - conclusion.left, False)
+    if isinstance(conclusion, Lt):
+        return _prove_inequality(premise,
+                                 conclusion.right - conclusion.left, True)
     if isinstance(conclusion, BoolVal):
         return conclusion.value is True
     if isinstance(conclusion, And):
@@ -82,6 +90,118 @@ def _is_trivially_valid(premise: Sym, conclusion: Sym) -> bool:
         return _is_trivially_valid(And(premise, conclusion.left),
                                    conclusion.right)
     return False
+
+
+# ---------------------------------------------------------------------------
+# linear arithmetic over the integer semantics
+# ---------------------------------------------------------------------------
+
+def _scale(a, k):
+    const, coeffs = a
+    return (const * k, {name: v * k for name, v in coeffs.items()})
+
+
+def _combine(a, b, k):
+    const = a[0] + k * b[0]
+    coeffs = dict(a[1])
+    for name, v in b[1].items():
+        coeffs[name] = coeffs.get(name, 0) + k * v
+    return (const, {name: v for name, v in coeffs.items() if v != 0})
+
+
+def _affine(e: Sym):
+    """Linear form of ``e`` as ``(constant, {variable: coefficient})``.
+
+    ``None`` when the expression is not linear: a product of two variables,
+    a division or modulo, a list operation, a conditional, a proposition.
+    Verification expressions are unbounded integers, so a linear form has
+    an exact meaning and comparing two of them is sound.
+    """
+    if isinstance(e, IntVal):
+        return (e.value, {})
+    if isinstance(e, Var):
+        return (0, {e.name: 1})
+    if isinstance(e, Neg):
+        inner = _affine(e.inner)
+        return None if inner is None else _scale(inner, -1)
+    if isinstance(e, Add):
+        left, right = _affine(e.left), _affine(e.right)
+        if left is None or right is None:
+            return None
+        return _combine(left, right, 1)
+    if isinstance(e, Sub):
+        left, right = _affine(e.left), _affine(e.right)
+        if left is None or right is None:
+            return None
+        return _combine(left, right, -1)
+    if isinstance(e, Mul):
+        left, right = _affine(e.left), _affine(e.right)
+        if left is None or right is None:
+            return None
+        if left[1] and right[1]:
+            return None                    # nonlinear
+        if not left[1]:
+            return _scale(right, left[0])
+        return _scale(left, right[0])
+    return None
+
+
+def _nonnegative(premise: Sym) -> list:
+    """Expressions known to be >= 0 from ``premise``.
+
+    Every conjunct of the form ``a <= b``, ``a < b`` or ``a == b`` (which
+    gives both directions) contributes ``b - a``.  Anything else -- a
+    disjunction, a negation of an equality, a proposition -- contributes
+    nothing: this only reads facts, it never guesses one.
+    """
+    if isinstance(premise, And):
+        return _nonnegative(premise.left) + _nonnegative(premise.right)
+    if isinstance(premise, Le):
+        return [premise.right - premise.left]
+    if isinstance(premise, Lt):
+        # over the integers a < b is b - a >= 1
+        return [premise.right - premise.left - IntVal(1)]
+    if isinstance(premise, Eq):
+        return [premise.right - premise.left, premise.left - premise.right]
+    return []
+
+
+def _prove_inequality(premise: Sym, goal: Sym, strict: bool) -> bool:
+    """Prove ``goal >= 0`` (or ``goal > 0``) from the premise's linear facts.
+
+    The goal is linearised and checked as a nonnegative constant, as one
+    premise fact plus slack, or as a sum of up to three facts plus slack.
+    Every fact is itself known to be nonnegative, so their sum is, and a
+    combination that lands on the goal is a proof -- not a search that might
+    assume what it wants.  Anything past that is left unproved.
+    """
+    g = _affine(goal)
+    if g is None:
+        return False
+    need = 1 if strict else 0
+    if not g[1]:
+        return g[0] >= need
+    facts = [a for a in (_affine(f) for f in _nonnegative(premise))
+             if a is not None]
+    for a in facts:
+        if _settles(g, a, need):
+            return True
+    for i in range(len(facts)):
+        for j in range(i + 1, len(facts)):
+            pair = _combine(facts[i], facts[j], 1)
+            if _settles(g, pair, need):
+                return True
+            for k in range(j + 1, len(facts)):
+                if _settles(g, _combine(pair, facts[k], 1), need):
+                    return True
+    return False
+
+
+def _settles(goal, combination, need: int) -> bool:
+    """True when ``combination`` (a nonnegative quantity) covers ``goal``
+    up to a constant of at least ``need``."""
+    diff = _combine(goal, combination, -1)
+    return not diff[1] and diff[0] >= need
 
 
 def _is_conjunct_of(premise: Sym, target: Sym) -> bool:

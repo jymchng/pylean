@@ -246,6 +246,28 @@ def break_violates_postcondition(n: int) -> int:
 
 
 @contract
+def count_up_variant(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    # invariant: i <= n
+    # variant: n - i
+    while i < n:
+        i = i + 1
+    return i
+
+
+@contract
+def non_decreasing_variant(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    # invariant: i <= n
+    # variant: n - i
+    while i < n:
+        i = i + 0
+    return i
+
+
+@contract
 @requires(lambda n: n >= 0)
 def good_loop(n: int) -> int:
     i = 0
@@ -517,6 +539,31 @@ class TestContractDecorators:
 # lambda source extraction and translation
 # ---------------------------------------------------------------------------
 
+@contract
+@requires(lambda x: abs(x) > 0)
+def contract_unsupported_call(x: int) -> int:
+    return x
+
+
+@contract
+@requires(lambda x: x.real.imag > 0)
+def contract_unsupported_attribute(x: int) -> int:
+    return x
+
+
+@contract
+@requires(lambda x: 0 <= x <= 10)
+def contract_unsupported_chain(x: int) -> int:
+    return x
+
+
+@contract
+@requires(lambda x: abs(x) > 0)
+@ensures(lambda x, result: result == x + 1)
+def contract_unsupported_then_failed_post(x: int) -> int:
+    return x
+
+
 class TestLambdaTranslation:
     def test_lambda_body_expr_finds_the_lambda(self):
         body = vc._lambda_body_expr(increment.__pylean_requires__[0])
@@ -588,35 +635,35 @@ class TestLambdaTranslation:
             translate_lambda(lambda x: z > 0, {})
 
     def test_translate_lambda_unsupported_constant(self):
-        with pytest.raises(ValueError, match="unsupported constant"):
+        with pytest.raises(ValueError, match="a constant in contract"):
             translate_lambda(lambda x: x == 1.5, {"x": X})
-        with pytest.raises(ValueError, match="unsupported constant"):
+        with pytest.raises(ValueError, match="a constant in contract"):
             translate_lambda(lambda x: "hi", {"x": X})
 
     def test_translate_lambda_chained_comparison(self):
-        with pytest.raises(ValueError, match="chained comparisons"):
+        with pytest.raises(ValueError, match="a chained comparison in contract"):
             translate_lambda(lambda x: 0 <= x <= 10, {"x": X})
 
     def test_translate_lambda_unsupported_comparison(self):
-        with pytest.raises(ValueError, match="unsupported comparison"):
+        with pytest.raises(ValueError, match="a comparison in contract"):
             translate_lambda(lambda x, y: x is y, {"x": X, "y": Var("y")})
 
     def test_translate_lambda_unsupported_binary_operator(self):
-        with pytest.raises(ValueError, match="unsupported binary operator"):
+        with pytest.raises(ValueError, match="a binary operator in contract"):
             translate_lambda(lambda x: x / 2, {"x": X})
-        with pytest.raises(ValueError, match="unsupported binary operator"):
+        with pytest.raises(ValueError, match="a binary operator in contract"):
             translate_lambda(lambda x: x ** 2, {"x": X})
 
     def test_translate_lambda_unsupported_unary_operator(self):
-        with pytest.raises(ValueError, match="unsupported unary operator"):
+        with pytest.raises(ValueError, match="a unary operator in contract"):
             translate_lambda(lambda x: +x, {"x": X})
-        with pytest.raises(ValueError, match="unsupported unary operator"):
+        with pytest.raises(ValueError, match="a unary operator in contract"):
             translate_lambda(lambda x: ~x, {"x": X})
 
     def test_translate_lambda_unsupported_call(self):
-        with pytest.raises(ValueError, match="unsupported call in contract"):
+        with pytest.raises(ValueError, match="a call in contract"):
             translate_lambda(lambda x: abs(x), {"x": X})
-        with pytest.raises(ValueError, match="unsupported call in contract"):
+        with pytest.raises(ValueError, match="a call in contract"):
             translate_lambda(lambda x: len(x, x), {"x": X})
 
     def test_translate_lambda_conditional_expression(self):
@@ -625,7 +672,7 @@ class TestLambdaTranslation:
         assert result == S.Ite(Lt(IntVal(0), X), X, S.Sub(IntVal(0), X))
 
     def test_translate_lambda_unsupported_expression(self):
-        with pytest.raises(ValueError, match="unsupported contract expression: Attribute"):
+        with pytest.raises(ValueError, match="an expression in contract: Attribute"):
             translate_lambda(lambda x: x.real, {"x": X})
 
 
@@ -1236,6 +1283,24 @@ class TestVerifyProgram:
         assert init[0].status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()
 
+    def test_counting_loop_variant_is_discharged(self):
+        """`n - i` strictly decreases when i += 1, so the termination
+        obligation is VERIFIED by the linear arithmetic."""
+        report = verify_program(count_up_variant)
+        term = [o for o in report.obligations
+                if o.kind.startswith("termination variant")]
+        assert len(term) == 1
+        assert term[0].status == "VERIFIED"
+
+    def test_non_decreasing_variant_is_failed(self):
+        """`i = i + 0` leaves the variant unchanged: FAILED, never VERIFIED."""
+        report = verify_program(non_decreasing_variant)
+        assert report.verified is False
+        term = [o for o in report.obligations
+                if o.kind.startswith("termination variant")]
+        assert len(term) == 1
+        assert term[0].status == "FAILED"
+
     def test_while_with_early_break_verifies(self):
         """The break path has to establish the postcondition; here both it
         and the ordinary exit do, so the report is VERIFIED."""
@@ -1380,7 +1445,8 @@ class TestAugmentedAssignmentVerification:
         report = verify_program(accumulate_shift)
         assert report.verified is False
         failed = [o for o in report.obligations if o.status == "FAILED"]
-        assert [o.kind for o in failed] == ["unsupported construct"]
+        assert [o.kind for o in failed] == [
+            "unsupported construct: an augmented assignment with this operator"]
         assert "Result:  VERIFIED" not in report.render()
 
 
@@ -1463,3 +1529,49 @@ def test_package_reexports():
     for name in ("contract", "requires", "ensures", "invariant",
                  "VerificationReport", "Obligation"):
         assert name in pv.__all__
+
+
+# ---------------------------------------------------------------------------
+# an unsupported contract construct is an obligation, not an abort
+# ---------------------------------------------------------------------------
+
+class TestUnsupportedContractConstructs:
+    """A contract the translator has no rule for must not abort verification.
+
+    The failure becomes a named FAILED obligation ("unsupported construct:
+    <construct>: <source expression>"), the rest of the contracts and the whole
+    body are still analysed, and the report is never VERIFIED.
+    """
+
+    CASES = [
+        (contract_unsupported_call,
+         "unsupported construct: a call in contract: abs(x)"),
+        (contract_unsupported_attribute,
+         "unsupported construct: an expression in contract: Attribute: x.real.imag"),
+        (contract_unsupported_chain,
+         "unsupported construct: a chained comparison in contract: 0 <= x <= 10"),
+    ]
+
+    @pytest.mark.parametrize("fn,label", CASES)
+    def test_a_named_failed_obligation_and_never_verified(self, fn, label):
+        report = verify_program(fn)
+        assert report.verified is False
+        kinds = [o.kind for o in report.obligations]
+        assert label in kinds, kinds
+        failed = [o for o in report.obligations
+                  if o.kind.startswith("unsupported construct")]
+        assert len(failed) == 1
+        assert failed[0].status == "FAILED"
+        assert failed[0].formula == BoolVal(False)
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_the_body_is_still_analysed_after_the_contract_fails(self):
+        """The failed contract does not stop the function's own analysis: the
+        postcondition obligation is still generated, and still FAILED here."""
+        report = verify_program(contract_unsupported_then_failed_post)
+        kinds = [o.kind for o in report.obligations]
+        assert any(k.startswith("unsupported construct: a call in contract")
+                   for k in kinds), kinds
+        post = [o for o in report.obligations if o.kind == "postcondition"]
+        assert len(post) == 1
+        assert post[0].status == "FAILED"

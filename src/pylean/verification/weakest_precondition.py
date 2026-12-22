@@ -27,7 +27,7 @@ establish the postcondition is reported as FAILED, never accepted.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from pylean.verification import semantics as _sem
 from pylean.verification.semantics import (
@@ -263,14 +263,32 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
         obligations.append((_loop_kind("loop invariant preservation", stmt),
                             preserve))
         if stmt.variant is not None:
-            # termination: the variant strictly decreases and stays >= 0
-            decrease = simplify(Implies(
-                And(ambient, stmt.cond),
-                And(Le(IntVal(0), stmt.variant),
-                    Lt(stmt.variant,
-                       subst(stmt.variant, _read_only(stmt.body))))))
-            obligations.append((_loop_kind("termination variant", stmt),
-                                decrease))
+            # termination: the variant stays >= 0 and strictly decreases.
+            # The post-body value is the variant symbolically executed
+            # through the body, not the pre-state expression under a
+            # self-mapping: the latter compares the variant with itself
+            # (`x < x`) and can never be discharged.
+            after = _variant_after(stmt.body, stmt.variant)
+            if after is None:
+                # A branch, a nested loop or an exit statement: the value
+                # after the body cannot be tracked exactly, so the
+                # obligation is reported as unproved rather than as a false
+                # decrease.
+                obligations.append((_loop_kind("termination variant", stmt),
+                                    BoolVal(False)))
+            else:
+                post, facts = after
+                premise = And(ambient, stmt.cond)
+                for fact in facts:
+                    # The equalities that define the post-body names; they
+                    # are what lets the discharger relate post to pre.
+                    premise = And(premise, fact)
+                decrease = simplify(Implies(
+                    premise,
+                    And(Le(IntVal(0), stmt.variant),
+                        Lt(post, stmt.variant))))
+                obligations.append((_loop_kind("termination variant", stmt),
+                                    decrease))
         return simplify(And(inv, Implies(Not(stmt.cond), Q)))
 
     if isinstance(stmt, Assert):
@@ -289,7 +307,12 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
         return _bind_wp("__result__", stmt.value, Q)
 
     if isinstance(stmt, Fail):
-        obligations.append(("unsupported construct", BoolVal(False)))
+        # The reason is part of the obligation's name: a report that says only
+        # "unsupported construct" leaves the reader with no idea which
+        # construct to add next, and a contract that failed to translate is
+        # exactly the case where the reason is all there is.
+        obligations.append(("unsupported construct: " + stmt.reason,
+                            BoolVal(False)))
         return Q
 
     raise TypeError("unknown statement: " + repr(stmt))
@@ -318,24 +341,53 @@ def _loop_kind(kind: str, stmt: "While") -> str:
     return kind
 
 
-def _read_only(body: List) -> Dict[str, Sym]:
-    """A self-mapping for variables not assigned in the body (approximated
-    conservatively: variables assigned anywhere are NOT mapped, so the
-    variant obligation references them symbolically)."""
-    assigned = set()
+def _base_name(name: str) -> str:
+    """The source variable behind an SSA name: ``i!3`` -> ``i``."""
+    for i in range(len(name)):
+        if name[i] == "!":
+            return name[0:i]
+    return name
 
-    def walk(stmts):
-        for s in stmts:
-            if isinstance(s, (Assign, AugAssign)):
-                assigned.add(s.name)
-            elif isinstance(s, If):
-                walk(s.then)
-                walk(s.orelse)
-            elif isinstance(s, While):
-                walk(s.body)
 
-    walk(body)
-    return {name: Var(name) for name in assigned}
+def _variant_after(body: List, variant: Sym):
+    """The variant's value after the loop body, plus the equalities.
+
+    Returns ``(post, facts)`` where ``post`` is ``variant`` with every
+    variable renamed to the final SSA name the body gave it, and ``facts``
+    are the equalities ``<final name> == <assigned value>`` that hold at the
+    end of the body (straight-line assignments always execute).  Together
+    they are the variant substituted through the body: ``post`` is the
+    post-state value and the facts relate it to the pre-state one.
+
+    ``None`` when the body is not straight-line -- a branch has two
+    different post values, and a nested loop or an exit statement has no
+    single one -- so the caller reports the obligation as unproved instead
+    of guessing.
+    """
+    latest = {}
+    facts = []
+    for stmt in body:
+        if isinstance(stmt, Assign):
+            latest[_base_name(stmt.name)] = stmt.name
+            facts.append(Eq(Var(stmt.name), stmt.value))
+        elif isinstance(stmt, AugAssign):
+            op_fn = {"+": Add_of, "-": lambda a, b: a - b,
+                     "*": lambda a, b: a * b,
+                     "//": lambda a, b: a // b,
+                     "%": lambda a, b: a % b}.get(stmt.op)
+            if op_fn is None:
+                return None
+            latest[_base_name(stmt.name)] = stmt.name
+            facts.append(Eq(Var(stmt.name),
+                            c(op_fn(Var(stmt.name), stmt.value))))
+        else:
+            return None
+    rename = {}
+    for name in free_vars(variant):
+        final = latest.get(_base_name(name))
+        if final is not None:
+            rename[name] = Var(final)
+    return subst(variant, rename), facts
 
 
 def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:

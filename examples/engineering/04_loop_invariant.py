@@ -10,17 +10,18 @@ What it demonstrates
 * From the invariant and variant, the weakest-precondition calculus
   generates three obligations: invariant preservation, termination, and the
   postcondition.
-* The built-in discharger only proves linear identities and constant
-  arithmetic.  It cannot yet prove the inequality obligations below, so the
-  report honestly lists them as FAILED -- the report never claims more than
-  was proved.  (The variant obligation in particular compares the variant
-  with itself in the current WP implementation, so it is not provable as
-  generated; this is a known limitation, not a hidden assumption.)
+* The built-in discharger proves linear identities and simple consequences of
+  the path condition, so the preservation obligation and the termination
+  obligation (``n - i`` strictly decreases when ``i`` grows) are VERIFIED.
+  The postcondition is still FAILED: the exit path only gives ``i >= n``, and
+  reconstructing ``i == n`` from it is not something the discharger does.
+  The report never claims more than was proved.
 
 Expected outcome
 ----------------
-A report with FAILED obligations for count_up, and the ValueError text for
-no_invariant; exits 0.
+A PARTIALLY VERIFIED report for count_up (preservation and termination
+VERIFIED, postcondition FAILED), and the ValueError text for no_invariant;
+exits 0.
 """
 
 from pylean.verification import contract, ensures, requires, verify_program

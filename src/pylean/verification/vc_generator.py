@@ -306,7 +306,12 @@ class _BodyTranslator:
             value = _translate_expr(s.value, scope)
             op = _OPS.get(type(s.op))
             if op is None:
-                raise ValueError("unsupported augmented assignment")
+                # An operator the symbolic semantics has no rule for is an
+                # explicit unsupported-construct obligation, never a silent
+                # no-op: `Fail` makes wp record it and the discharger mark it
+                # FAILED, so a report can never read VERIFIED for it.
+                return [Fail("an augmented assignment with this operator")], \
+                    scope
             fresh = self.fresh(s.target.id)
             new_scope = dict(scope)
             new_scope[s.target.id] = fresh

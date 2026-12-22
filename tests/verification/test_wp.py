@@ -82,6 +82,30 @@ class TestWpSimpleStatements:
             assert result == expected
             assert obligations == []
 
+    def test_augassign_is_the_expanded_assignment(self):
+        """wp(x op= e, Q) is wp(x = x op e, Q) for every modelled operator."""
+        post = Eq(Var("x"), Var("Q"))
+        cases = [
+            ("+", Var("x") + Var("e")),
+            ("-", Var("x") - Var("e")),
+            ("*", Var("x") * Var("e")),
+            ("//", Var("x") // Var("e")),
+            ("%", Var("x") % Var("e")),
+        ]
+        for op, expanded in cases:
+            augmented, aug_obligations = wp(
+                [AugAssign("x", op, Var("e"))], post)
+            assigned, assign_obligations = wp(
+                [Assign("x", expanded)], post)
+            assert augmented == assigned, op
+            assert aug_obligations == assign_obligations == []
+
+    def test_augassign_unmodelled_operator_is_an_unsupported_obligation(self):
+        """An operator the semantics has no rule for is reported, not run."""
+        result, obligations = wp([AugAssign("x", "&", IntVal(1))], Q)
+        assert result == Q
+        assert obligations == [("unsupported construct", BoolVal(False))]
+
     def test_if_branches(self):
         stmt = If(
             Var("c"),

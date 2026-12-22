@@ -164,8 +164,17 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
         return simplify(subst(Q, {stmt.name: stmt.value}))
 
     if isinstance(stmt, AugAssign):
+        # `x op= e` is `x = x op e`, so its weakest precondition is the
+        # assignment's with the expanded right-hand side.  Only the operators
+        # the semantics models have an expansion; anything else is the same
+        # unsupported-construct obligation `Fail` records, so it is never
+        # silently treated as a no-op or reported as proved.
         op_fn = {"+": Add_of, "-": lambda a, b: a - b, "*": lambda a, b: a * b,
-                 "//": lambda a, b: a // b, "%": lambda a, b: a % b}[stmt.op]
+                 "//": lambda a, b: a // b, "%": lambda a, b: a % b}.get(
+                     stmt.op)
+        if op_fn is None:
+            obligations.append(("unsupported construct", BoolVal(False)))
+            return Q
         value = c(op_fn(Var(stmt.name), stmt.value))
         return simplify(subst(Q, {stmt.name: value}))
 

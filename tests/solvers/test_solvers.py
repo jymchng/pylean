@@ -7,7 +7,6 @@ dependencies are simulated here by putting ``None`` into ``sys.modules``
 fake ``z3`` module for the answer-mapping branches.
 """
 
-import importlib.util
 import sys
 import types
 
@@ -27,7 +26,11 @@ from pylean.solvers import (
     try_all,
 )
 
-HAS_SYMPY = importlib.util.find_spec("sympy") is not None
+
+def _require_sympy():
+    """Skip the calling test when the optional ``sympy`` backend is absent."""
+    return pytest.importorskip(
+        "sympy", reason="optional solver backend 'sympy' is not installed")
 
 
 # ---------------------------------------------------------------------------
@@ -218,14 +221,14 @@ def test_split_top_collapses_runs_of_spaces():
 # ---------------------------------------------------------------------------
 
 def test_to_sympy_integers():
-    import sympy
+    sympy = _require_sympy()
 
     assert _to_sympy("42", {}, sympy) == sympy.Integer(42)
     assert _to_sympy("-7", {}, sympy) == sympy.Integer(-7)
 
 
 def test_to_sympy_symbols_are_cached_and_integer():
-    import sympy
+    sympy = _require_sympy()
 
     symbols = {}
     s1 = _to_sympy("x", symbols, sympy)
@@ -237,7 +240,7 @@ def test_to_sympy_symbols_are_cached_and_integer():
 
 
 def test_to_sympy_arithmetic_operators():
-    import sympy
+    sympy = _require_sympy()
 
     x = sympy.Symbol("x", integer=True)
     y = sympy.Symbol("y", integer=True)
@@ -249,7 +252,7 @@ def test_to_sympy_arithmetic_operators():
 
 
 def test_to_sympy_comparisons():
-    import sympy
+    sympy = _require_sympy()
 
     x = sympy.Symbol("x", integer=True)
     symbols = {"x": x}
@@ -261,7 +264,7 @@ def test_to_sympy_comparisons():
 
 
 def test_to_sympy_logical_operators():
-    import sympy
+    sympy = _require_sympy()
 
     x = sympy.Symbol("x", integer=True)
     symbols = {"x": x}
@@ -274,7 +277,7 @@ def test_to_sympy_logical_operators():
 
 
 def test_to_sympy_unsupported_operator_raises():
-    import sympy
+    sympy = _require_sympy()
 
     with pytest.raises(ValueError, match="unsupported SMT operator"):
         _to_sympy("(foo x 1)", {}, sympy)
@@ -319,36 +322,36 @@ def test_sympy_backend_returns_none_when_import_fails(monkeypatch):
     assert _sympy_backend("(assert (= x 1)) (check-sat)") is None
 
 
-@pytest.mark.skipif(not HAS_SYMPY, reason="sympy not installed")
 def test_sympy_backend_trivial_script_is_sat():
+    _require_sympy()
     assert _sympy_backend("(check-sat)") == "sat"
 
 
-@pytest.mark.skipif(not HAS_SYMPY, reason="sympy not installed")
 def test_sympy_backend_single_equality_is_sat():
+    _require_sympy()
     assert _sympy_backend("(assert (= x 3)) (check-sat)") == "sat"
 
 
-@pytest.mark.skipif(not HAS_SYMPY, reason="sympy not installed")
 def test_sympy_backend_two_variables_is_sat():
+    _require_sympy()
     script = "(assert (= (+ x y) 5)) (check-sat)"
     assert _sympy_backend(script) == "sat"
 
 
-@pytest.mark.skipif(not HAS_SYMPY, reason="sympy not installed")
 def test_sympy_backend_contradictory_equalities_are_unsat():
+    _require_sympy()
     script = "(assert (= (+ x 1) (* x 1))) (check-sat)"
     assert _sympy_backend(script) == "unsat"
 
 
-@pytest.mark.skipif(not HAS_SYMPY, reason="sympy not installed")
 def test_sympy_backend_two_asserts_combined():
+    _require_sympy()
     script = "(assert (= x 3)) (assert (= x (+ x 1))) (check-sat)"
     assert _sympy_backend(script) == "unsat"
 
 
-@pytest.mark.skipif(not HAS_SYMPY, reason="sympy not installed")
 def test_sympy_backend_unsupported_operator_degrades_to_none():
+    _require_sympy()
     assert _sympy_backend("(assert (foo x 1)) (check-sat)") is None
 
 

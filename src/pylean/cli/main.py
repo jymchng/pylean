@@ -9,7 +9,7 @@ Commands::
     pylean interactive [file.py]  start an interactive proof session
     pylean inspect NAME [--json]  show a declaration and its dependencies
     pylean inspect-axioms NAME [--json]  list the axiom footprint of a theorem
-    pylean search PATTERN         search declarations by name
+    pylean search PATTERN [--json] search declarations by name
     pylean normalize EXPR         normalise a numeric expression
     pylean verify-program file.py [--json]
                                  verify contract-annotated functions
@@ -373,6 +373,13 @@ def cmd_search(args) -> int:
     from pylean.api import get_environment
     env = get_environment()
     matches = [n for n in env.decl_names() if args.pattern.lower() in n.lower()]
+    if getattr(args, "json", False):
+        from pylean.interactive.pretty import pretty
+        _emit_json([{"name": n,
+                     "kind": env.get(n).kind.value,
+                     "type": pretty(env.get(n).type)}
+                    for n in matches])
+        return 0
     for m in matches:
         print(m)
     print("(%d match(es))" % len(matches))
@@ -587,6 +594,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("search", help="search declarations")
     p.add_argument("pattern")
+    p.add_argument("--json", action="store_true",
+                   help="print a machine-readable result")
     p.set_defaults(fn=cmd_search)
 
     p = sub.add_parser("normalize", help="normalise a numeric expression")

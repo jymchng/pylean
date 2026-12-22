@@ -854,6 +854,47 @@ def test_search_lists_all_matches(capsys):
     assert out.strip().endswith("(8 match(es))")
 
 
+def test_build_parser_search_json_flag():
+    """``--json`` is optional and defaults to off for search."""
+    parser = build_parser()
+    assert parser.parse_args(["search", "nat"]).json is False
+    assert parser.parse_args(["search", "nat", "--json"]).json is True
+
+
+def test_search_json_one_match(capsys):
+    assert main(["search", "add_zero", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload == [{"name": "add_zero", "kind": "theorem",
+                        "type": "Nat -> (Eq.{1} Nat (Nat.add n Nat.zero) n)"}]
+
+
+def test_search_json_without_match_prints_an_empty_array(capsys):
+    assert main(["search", "zzz_definitely_absent", "--json"]) == 0
+    assert capsys.readouterr().out == "[]\n"
+
+
+def test_search_json_many_matches_keep_the_human_order(capsys):
+    """One {name, kind, type} entry per match, in the order the text prints."""
+    assert main(["search", "mul", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert main(["search", "mul"]) == 0
+    human = capsys.readouterr().out.splitlines()
+    assert [entry["name"] for entry in payload] == human[:-1]
+    assert human[-1] == "(%d match(es))" % len(payload)
+    assert len(payload) == 8
+    for entry in payload:
+        assert set(entry) == {"name", "kind", "type"}
+        assert entry["kind"] in ("def", "theorem", "axiom", "inductive",
+                                 "constructor", "recursor")
+
+
+def test_search_human_output_is_unchanged(capsys):
+    assert main(["search", "add_zero"]) == 0
+    assert capsys.readouterr().out == "add_zero\n(1 match(es))\n"
+
+
 # ---------------------------------------------------------------------------
 # normalize
 # ---------------------------------------------------------------------------

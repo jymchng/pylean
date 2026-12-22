@@ -176,7 +176,12 @@ discipline:
 - **`simp`** (`automation/simplifier.py`) applies registered `@simp`
   lemmas as proof-producing rewrites. Symmetric lemmas such as
   commutativity are only applied when they reduce the term order, which
-  prevents rewrite loops.
+  prevents rewrite loops. The default lemma set is `SIMPLE_SIMP_LEMMAS`
+  in that module: `add_zero`, `zero_add`, `mul_zero`, `zero_mul`,
+  `mul_one`, `one_mul`, `mul_succ`, `add_succ`, `add_assoc`,
+  `add_right_comm`, and the ordered `add_comm` / `mul_comm`. Each is a
+  kernel-checked, axiom-free theorem of the standard library
+  (`stdlib/nat.py`).
 - **`tauto`** (`automation/tauto.py`) is a depth-limited intuitionistic
   propositional search built from ordinary tactics (`MAX_DEPTH = 12`).
 - **`norm_num`** (`automation/arithmetic.py`) evaluates closed `Nat`

@@ -29,10 +29,15 @@ from pylean.kernel import (
 # decreases the term order (loop protection for commutativity)
 SIMPLE_SIMP_LEMMAS = [
     ("add_zero", False),        # n + 0 = n
+    ("zero_add", False),        # 0 + n = n
     ("mul_zero", False),        # n * 0 = 0
     ("zero_mul", False),        # 0 * n = 0
+    ("mul_one", False),         # n * 1 = n
+    ("one_mul", False),         # 1 * n = n
     ("mul_succ", False),        # n * succ m = n * m + n
     ("add_succ", False),        # n + succ m = succ (n + m)
+    ("add_assoc", False),       # (a + b) + c = a + (b + c)
+    ("add_right_comm", False),  # (a + b) + c = (a + c) + b
     ("add_comm", True),         # n + m = m + n   (ordered)
     ("mul_comm", True),         # n * m = m * n   (ordered)
 ]

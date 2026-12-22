@@ -191,3 +191,43 @@ core, `tests/soundness/` contains adversarial and rejection tests,
 `tests/modules/`, `tests/interactive/` and `tests/cli/` cover the
 untrusted layers. See [../CONTRIBUTING.md](../CONTRIBUTING.md) for how to
 run them.
+
+## Performance benchmark
+
+`scripts/bench.py` (standard library only, no new dependencies) measures
+the trusted kernel's type checking, so a slowdown in the kernel is
+visible instead of silent. It runs two benchmarks:
+
+| Benchmark | What it checks |
+| --- | --- |
+| `stdlib-check` | Every proof term the standard library declares (`TheoremDecl` from `build_stdlib()`), re-checked against its statement with a fresh `TypeChecker`. |
+| `generated-check` | A generated proof of `Eq Nat zero zero`: a chain of `eq_trans` applications of length `--size` (default 80). |
+
+Each benchmark is warmed up, then repeated (`--repeats`, default 5) and
+the median/min/max are printed in milliseconds. Because one check can be
+shorter than the clock's resolution, a timed sample repeats the workload
+until it lasts at least `--target-ms` (default 200) and reports the time
+per iteration; the iteration count is calibrated automatically (`--inner`
+fixes it).
+
+```bash
+python scripts/bench.py                 # measure
+python scripts/bench.py --repeats 9     # more samples
+python scripts/bench.py --ceiling-ms 20 # exit non-zero above 20 ms (CI gate)
+```
+
+`--ceiling-ms` applies to every benchmark's median; `--stdlib-ceiling-ms`
+and `--generated-ceiling-ms` override it per benchmark. `--json` prints
+machine-readable results.
+
+Baseline measured on the development tree (4-vCPU shared Linux sandbox,
+Python 3.12, `--repeats 9`):
+
+```
+benchmark             median       min       max   iters
+stdlib-check           8.125     7.500     9.375      32
+generated-check        3.607     3.607     4.262      61
+```
+
+The kernel is pure Python, so absolute numbers depend on the machine;
+the harness exists to detect regressions, not to hit a target.

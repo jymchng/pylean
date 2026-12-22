@@ -44,6 +44,14 @@ from pylean.verification.weakest_precondition import (
 Q = Var("Q")  # a generic postcondition variable
 
 
+def _obligation(obligations, kind):
+    """The single side obligation whose name starts with ``kind``."""
+    hits = [formula for label, formula in obligations
+            if label.startswith(kind)]
+    assert len(hits) == 1, (kind, [label for label, _ in obligations])
+    return hits[0]
+
+
 # ---------------------------------------------------------------------------
 # wp for simple statements
 # ---------------------------------------------------------------------------
@@ -215,9 +223,24 @@ class TestWpWhile:
         loop = While(Var("b"), [Assign("x", IntVal(0))],
                      invariant=Eq(Var("x"), IntVal(0)))
         _, obligations = wp([loop], Q)
-        assert [kind for kind, _ in obligations] == ["loop invariant preservation"]
-        assert obligations[0][1] == Implies(
+        assert [kind for kind, _ in obligations] == [
+            "loop invariant initialization", "loop invariant preservation"]
+        assert _obligation(obligations, "loop invariant preservation") == Implies(
             And(Eq(Var("x"), IntVal(0)), Var("b")), BoolVal(True))
+
+    def test_invariant_initialization_is_pushed_through_the_prefix(self):
+        """wp(i := 0, i >= 0) is what the initialization obligation carries,
+        not `i >= 0` in the final state."""
+        loop = While(Var("b"), [], invariant=Le(IntVal(0), Var("i")))
+        _, obligations = wp([Assign("i", IntVal(0)), loop], Q)
+        assert _obligation(obligations,
+                           "loop invariant initialization") == BoolVal(True)
+
+    def test_false_invariant_on_entry_is_reported(self):
+        loop = While(Var("b"), [], invariant=Le(IntVal(5), Var("i")))
+        _, obligations = wp([Assign("i", IntVal(0)), loop], Q)
+        assert _obligation(obligations,
+                           "loop invariant initialization") == BoolVal(False)
 
     def test_no_variant_means_no_termination_obligation(self):
         loop = While(Var("b"), [Assign("x", IntVal(0))],
@@ -236,8 +259,9 @@ class TestWpWhile:
         )
         _, obligations = wp([loop], Q)
         kinds = [kind for kind, _ in obligations]
-        assert kinds == ["loop invariant preservation", "termination variant"]
-        decrease = obligations[1][1]
+        assert kinds == ["loop invariant initialization",
+                         "loop invariant preservation", "termination variant"]
+        decrease = _obligation(obligations, "termination variant")
         assert decrease == Implies(
             And(Var("I"), Var("b")),
             And(Le(IntVal(0), Var("n")), Lt(Var("n"), Var("n"))))
@@ -251,7 +275,7 @@ class TestWpWhile:
             variant=Var("k"),
         )
         _, obligations = wp([loop], Q)
-        decrease = obligations[1][1]
+        decrease = _obligation(obligations, "termination variant")
         assert decrease == Implies(
             And(Var("I"), Var("b")),
             And(Le(IntVal(0), Var("k")), Lt(Var("k"), Var("k"))))
@@ -294,8 +318,10 @@ class TestWpBreakContinue:
         loop's own wp keeps the ordinary exit  I and (not cond -> Q)."""
         loop = While(Var("b"), [Break()], invariant=Var("I"))
         result, obligations = wp([loop], Q)
-        assert obligations == [
-            ("loop invariant preservation", Implies(And(Var("I"), Var("b")), Q))]
+        assert [k for k, _ in obligations] == [
+            "loop invariant initialization", "loop invariant preservation"]
+        assert _obligation(obligations, "loop invariant preservation") == \
+            Implies(And(Var("I"), Var("b")), Q)
         assert result == And(Var("I"), Implies(Not(Var("b")), Q))
 
     def test_continue_re_establishes_the_invariant(self):
@@ -303,9 +329,10 @@ class TestWpBreakContinue:
         the rest of the body must not be required to establish anything."""
         loop = While(Var("b"), [Continue()], invariant=Var("I"))
         _, obligations = wp([loop], Q)
-        assert obligations == [
-            ("loop invariant preservation",
-             Implies(And(Var("I"), Var("b")), Var("I")))]
+        assert [k for k, _ in obligations] == [
+            "loop invariant initialization", "loop invariant preservation"]
+        assert _obligation(obligations, "loop invariant preservation") == \
+            Implies(And(Var("I"), Var("b")), Var("I"))
 
     def test_statements_after_break_are_unreachable(self):
         """The assignment after the break is dead code: its wp is discarded,
@@ -314,8 +341,8 @@ class TestWpBreakContinue:
                      [Break(), Assign("x", IntVal(1))],
                      invariant=Eq(Var("x"), IntVal(0)))
         _, obligations = wp([loop], Q)
-        assert obligations[0][1] == Implies(
-            And(Eq(Var("x"), IntVal(0)), Var("b")), Q)
+        assert _obligation(obligations, "loop invariant preservation") == \
+            Implies(And(Eq(Var("x"), IntVal(0)), Var("b")), Q)
 
     def test_statements_after_continue_are_unreachable(self):
         """Same for continue: without the rule the assignment would make the
@@ -324,7 +351,7 @@ class TestWpBreakContinue:
                      [Continue(), Assign("x", IntVal(1))],
                      invariant=Eq(Var("x"), IntVal(0)))
         _, obligations = wp([loop], Q)
-        assert obligations[0][1] == Implies(
+        assert _obligation(obligations, "loop invariant preservation") == Implies(
             And(Eq(Var("x"), IntVal(0)), Var("b")), Eq(Var("x"), IntVal(0)))
 
     def test_break_only_affects_its_own_branch(self):
@@ -333,7 +360,7 @@ class TestWpBreakContinue:
             [If(Var("c"), [Break()], [Assign("x", IntVal(1))])],
             invariant=Var("I"))
         _, obligations = wp([loop], Q)
-        assert obligations[0][1] == Implies(
+        assert _obligation(obligations, "loop invariant preservation") == Implies(
             And(Var("I"), Var("b")),
             And(Implies(Var("c"), Q), Implies(Not(Var("c")), Var("I"))))
 
@@ -343,12 +370,13 @@ class TestWpBreakContinue:
         inner = While(Var("b2"), [Break()], invariant=Var("I2"))
         outer = While(Var("b1"), [inner], invariant=Var("I1"))
         _, obligations = wp([outer], Q)
-        assert [k for k, _ in obligations] == [
-            "loop invariant preservation", "loop invariant preservation"]
+        preserve = [f for k, f in obligations
+                    if k.startswith("loop invariant preservation")]
+        assert len(preserve) == 2
         # the inner loop's obligation assumes the outer invariant too
-        assert obligations[0][1] == Implies(
+        assert preserve[0] == Implies(
             And(And(Var("I1"), Var("I2")), Var("b2")), Var("I1"))
-        assert obligations[1][1] == Implies(
+        assert preserve[1] == Implies(
             And(Var("I1"), Var("b1")),
             And(Var("I2"), Implies(Not(Var("b2")), Var("I1"))))
 
@@ -358,12 +386,15 @@ class TestWpBreakContinue:
         inner = While(Var("b2"), [], invariant=Var("I2"), label="line 6")
         outer = While(Var("b1"), [inner], invariant=Var("I1"), label="line 3")
         _, obligations = wp([outer], Q)
-        assert [k for k, _ in obligations] == [
+        preserve = [f for k, f in obligations
+                    if k.startswith("loop invariant preservation")]
+        assert len(preserve) == 2
+        assert [k for k, _ in obligations if "preservation" in k] == [
             "loop invariant preservation (line 6)",
             "loop invariant preservation (line 3)"]
-        assert obligations[0][1] == Implies(
+        assert preserve[0] == Implies(
             And(And(Var("I1"), Var("I2")), Var("b2")), Var("I2"))
-        assert obligations[1][1] == Implies(
+        assert preserve[1] == Implies(
             And(Var("I1"), Var("b1")),
             And(Var("I2"), Implies(Not(Var("b2")), Var("I1"))))
 

@@ -151,6 +151,24 @@ def loopy(x):
     return x
 '''
 
+MIXED_CONTRACT_MODULE = '''\
+from pylean.verification import contract, requires, ensures
+
+
+@contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result == x + 1)
+def increment(x):
+    return x + 1
+
+
+@contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result == x + 2)
+def wrong_increment(x):
+    return x + 1
+'''
+
 
 def _write(tmp_path, name, text):
     path = tmp_path / name
@@ -955,6 +973,101 @@ def test_report_without_contracts(tmp_path, capsys):
     path = _write(tmp_path, "report_no_contracts.py", NO_DECL_MODULE)
     assert main(["report", path]) == 0
     assert "no @contract functions found" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# verify-program --json
+# ---------------------------------------------------------------------------
+
+
+def test_build_parser_verify_program_json_flag():
+    """``--json`` is optional and defaults to off for verify-program."""
+    parser = build_parser()
+    assert parser.parse_args(["verify-program", "f.py"]).json is False
+    assert parser.parse_args(["verify-program", "f.py", "--json"]).json is True
+    assert parser.parse_args(["verify-program", "--json", "f.py"]).json is True
+
+
+def test_verify_program_json_verified(tmp_path, capsys):
+    """An all-VERIFIED file emits one object per function, nothing on stderr."""
+    path = _write(tmp_path, "vp_json_good.py", GOOD_CONTRACT_MODULE)
+    assert main(["verify-program", path, "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert len(payload) == 1
+    entry = payload[0]
+    assert entry["function"] == "increment"
+    assert entry["verified"] is True
+    assert entry["obligations"][0]["kind"] == "postcondition"
+    assert entry["obligations"][0]["status"] == "VERIFIED"
+    assert "Implies" in entry["obligations"][0]["formula"]
+
+
+def test_verify_program_json_failed_contract(tmp_path, capsys):
+    """A FAILED obligation is in the object and the exit status is 1."""
+    path = _write(tmp_path, "vp_json_bad.py", FAILING_CONTRACT_MODULE)
+    assert main(["verify-program", path, "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload[0]["function"] == "increment"
+    assert payload[0]["verified"] is False
+    assert payload[0]["obligations"][0]["status"] == "FAILED"
+
+
+def test_verify_program_json_mixed_reports_each_function(tmp_path, capsys):
+    """One entry per function: a verified one and a failed one side by side."""
+    path = _write(tmp_path, "vp_json_mixed.py", MIXED_CONTRACT_MODULE)
+    assert main(["verify-program", path, "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    by_name = {e["function"]: e for e in payload}
+    assert set(by_name) == {"increment", "wrong_increment"}
+    assert by_name["increment"]["verified"] is True
+    assert by_name["increment"]["obligations"][0]["status"] == "VERIFIED"
+    assert by_name["wrong_increment"]["verified"] is False
+    assert by_name["wrong_increment"]["obligations"][0]["status"] == "FAILED"
+
+
+def test_verify_program_json_malformed_input(tmp_path, capsys):
+    """A file that cannot be loaded fails the same way in both modes.
+
+    ``--json`` changes the rendering of a verification *result*, not the
+    handling of a load error: the message still goes to standard error and
+    the exit status is 1, with no JSON document on standard output (the
+    same contract ``report --json`` has).
+    """
+    path = _write(tmp_path, "vp_json_broken.py", SYNTAX_ERROR_MODULE)
+    for argv in (["verify-program", path],
+                 ["verify-program", path, "--json"]):
+        assert main(argv) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err.startswith("ERROR loading ")
+
+
+def test_verify_program_json_does_not_change_exit_code(tmp_path, capsys):
+    """--json leaves the exit status exactly as the human mode has it."""
+    good = _write(tmp_path, "vp_exit_good.py", GOOD_CONTRACT_MODULE)
+    bad = _write(tmp_path, "vp_exit_bad.py", FAILING_CONTRACT_MODULE)
+    assert main(["verify-program", good]) == 0
+    capsys.readouterr()
+    assert main(["verify-program", good, "--json"]) == 0
+    capsys.readouterr()
+    assert main(["verify-program", bad]) == 1
+    capsys.readouterr()
+    assert main(["verify-program", bad, "--json"]) == 1
+
+
+def test_verify_program_human_output_unchanged_without_json(tmp_path, capsys):
+    """Without --json the output is exactly the original human text."""
+    path = _write(tmp_path, "vp_human.py", GOOD_CONTRACT_MODULE)
+    assert main(["verify-program", path]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith("Verification Report\n")
+    assert "Result:  VERIFIED" in captured.out
+    assert not captured.out.lstrip().startswith("[")
+    assert captured.err == ""
 
 
 # ---------------------------------------------------------------------------

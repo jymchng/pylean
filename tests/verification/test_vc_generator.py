@@ -246,6 +246,28 @@ def break_violates_postcondition(n: int) -> int:
 
 
 @contract
+def count_up_variant(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    # invariant: i <= n
+    # variant: n - i
+    while i < n:
+        i = i + 1
+    return i
+
+
+@contract
+def non_decreasing_variant(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    # invariant: i <= n
+    # variant: n - i
+    while i < n:
+        i = i + 0
+    return i
+
+
+@contract
 @requires(lambda n: n >= 0)
 @ensures(lambda result: result >= 0)
 def sum_range(n: int) -> int:
@@ -1191,6 +1213,24 @@ class TestVerifyProgram:
         # the recovered invariant is the commented one, not a default
         for o in report.obligations:
             assert o.status in ("VERIFIED", "UNVERIFIED (solver)", "FAILED")
+
+    def test_counting_loop_variant_is_discharged(self):
+        """`n - i` strictly decreases when i += 1, so the termination
+        obligation is VERIFIED by the linear arithmetic."""
+        report = verify_program(count_up_variant)
+        term = [o for o in report.obligations
+                if o.kind.startswith("termination variant")]
+        assert len(term) == 1
+        assert term[0].status == "VERIFIED"
+
+    def test_non_decreasing_variant_is_failed(self):
+        """`i = i + 0` leaves the variant unchanged: FAILED, never VERIFIED."""
+        report = verify_program(non_decreasing_variant)
+        assert report.verified is False
+        term = [o for o in report.obligations
+                if o.kind.startswith("termination variant")]
+        assert len(term) == 1
+        assert term[0].status == "FAILED"
 
     def test_while_with_early_break_verifies(self):
         """The break path has to establish the postcondition; here both it

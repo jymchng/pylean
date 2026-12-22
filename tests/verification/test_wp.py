@@ -225,25 +225,29 @@ class TestWpWhile:
         _, obligations = wp([loop], Q)
         assert all(kind != "termination variant" for kind, _ in obligations)
 
-    def test_variant_obligation_structure(self):
-        """With a variant, an obligation  I and cond -> (0 <= v and v < v')
-        is generated; assigned variables self-map, so v' stays symbolic."""
+    def test_variant_obligation_uses_the_post_body_value(self):
+        """With a variant, the obligation is I and cond -> (0 <= v and
+        v[body] < v): the body's SSA name is renamed in and its defining
+        equality is part of the premise."""
         loop = While(
             Var("b"),
-            [Assign("n", Sub(Var("n"), IntVal(1)))],
+            [Assign("n!1", Sub(Var("n!0"), IntVal(1)))],
             invariant=Var("I"),
-            variant=Var("n"),
+            variant=Var("n!0"),
         )
         _, obligations = wp([loop], Q)
         kinds = [kind for kind, _ in obligations]
         assert kinds == ["loop invariant preservation", "termination variant"]
         decrease = obligations[1][1]
         assert decrease == Implies(
-            And(Var("I"), Var("b")),
-            And(Le(IntVal(0), Var("n")), Lt(Var("n"), Var("n"))))
+            And(And(Var("I"), Var("b")),
+                Eq(Var("n!1"), Sub(Var("n!0"), IntVal(1)))),
+            And(Le(IntVal(0), Var("n!0")),
+                Lt(Var("n!1"), Var("n!0"))))
 
-    def test_variant_read_only_recurses_into_if_bodies(self):
-        """_read_only must collect assignments nested inside If branches."""
+    def test_branch_body_reports_an_unproved_variant(self):
+        """A branch has two post values, so the decrease is reported as
+        unproved instead of as a false `x < x`."""
         loop = While(
             Var("b"),
             [If(Var("c"), [Assign("k", IntVal(1))], [Assign("k", IntVal(2))])],
@@ -251,12 +255,11 @@ class TestWpWhile:
             variant=Var("k"),
         )
         _, obligations = wp([loop], Q)
-        decrease = obligations[1][1]
-        assert decrease == Implies(
-            And(Var("I"), Var("b")),
-            And(Le(IntVal(0), Var("k")), Lt(Var("k"), Var("k"))))
+        assert obligations[1] == ("termination variant", BoolVal(False))
 
-    def test_variant_read_only_recurses_into_nested_whiles(self):
+    def test_untrackable_body_reports_an_unproved_variant(self):
+        """A nested loop has no exact post value, so the obligation is
+        reported unproved instead of as a false `x < x` decrease."""
         loop = While(
             Var("b"),
             [While(Var("b2"), [Assign("j", IntVal(0))], invariant=Var("I2"))],
@@ -264,10 +267,7 @@ class TestWpWhile:
             variant=Var("j"),
         )
         _, obligations = wp([loop], Q)
-        decrease = obligations[-1][1]
-        assert decrease == Implies(
-            And(Var("I"), Var("b")),
-            And(Le(IntVal(0), Var("j")), Lt(Var("j"), Var("j"))))
+        assert obligations[-1] == ("termination variant", BoolVal(False))
 
     def test_nested_loops_compose(self):
         inner = While(Var("b2"), [Assign("x", IntVal(0))], invariant=Var("I2"))

@@ -157,7 +157,7 @@ raise RuntimeError("boom mid-module")
     with pytest.raises(RuntimeError, match="boom"):
         manager.load(path)
     # the load stack was popped and the default env restored
-    assert ModuleManager._stack == []
+    assert manager._stack == []
     assert api._DEFAULT_ENV is before
     assert manager.modules == {}
 
@@ -167,7 +167,7 @@ def test_load_missing_file_raises_oserror(manager, tmp_path):
     missing = str(tmp_path / "does_not_exist.py")
     with pytest.raises(OSError):
         manager.load(missing)
-    assert ModuleManager._stack == []
+    assert manager._stack == []
 
 
 # ---------------------------------------------------------------------------

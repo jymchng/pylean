@@ -68,6 +68,21 @@ A path that does not exist is reported as `ERROR: ...` on standard
 error, never as a traceback, and a directory holding no Python file is
 `ERROR: no .py files under DIR`; both exit 1.
 
+A circular import - `a` imports `b` and `b` imports `a`, or a module
+imports itself - is the same shape: one `ERROR:` line naming the chain of
+files, and exit 1, not a recursion traceback.
+
+```bash
+pylean check cycle_a.py
+```
+
+```
+ERROR: circular import detected: /tmp/nova/cycle_a.py -> /tmp/nova/cycle_b.py -> /tmp/nova/cycle_a.py
+```
+
+A diamond is not a cycle: when `a` imports `b` and `c` and both import
+`d`, `d` is executed once and the second import reuses the loaded module.
+
 ### `pylean check FILE [FILE ...] --json`
 
 With `--json` the command prints one JSON object per file on standard

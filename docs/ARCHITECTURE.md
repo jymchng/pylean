@@ -68,6 +68,16 @@ checker (`KernelError`, kind `meta`), so nothing unproven can slip through.
 | `kernel/recursion.py` | Rejects direct self-reference in definitions; recursion must go through a recursor. |
 | `kernel/certificates.py` | Serialisable `ProofCertificate` plus independent re-validation. |
 
+`TypeChecker.check_proof` is the final gate, and the property it must have --
+it never accepts an ill-typed term -- is pinned by a deterministic fuzz test
+as well as by the hand-written cases: `tests/kernel/test_typecheck_fuzz.py`
+takes standard-library proof terms, applies a fixed number of seeded
+structural mutations (swapped bound-variable index, changed constant name,
+dropped argument, replaced `Pi` domain, renamed binder), and requires every
+mutant to be either rejected by the kernel or definitionally equal to the
+original. A mutant the kernel accepts without being definitionally equal to
+the original fails the test and is printed.
+
 The trust argument and the specific checks are described in
 [trusted_computing_base.md](trusted_computing_base.md); the type rules are
 in [type_theory.md](type_theory.md).

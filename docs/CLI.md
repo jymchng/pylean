@@ -267,6 +267,37 @@ depends on: Nat, Nat.succ, Nat, Nat.rec
 `kind` is one of `def`, `theorem`, `axiom`, `inductive`, `constructor` or
 `recursor`. Unknown names print `unknown declaration: NAME` and exit 1.
 
+With `--json` the command prints one JSON object on standard output
+instead of the human text; the exit status is unchanged:
+
+```bash
+pylean inspect Nat.add --json
+```
+
+```json
+{
+  "name": "Nat.add",
+  "kind": "def",
+  "type": "Nat -> Nat -> Nat",
+  "dependencies": [
+    "Nat",
+    "Nat.succ",
+    "Nat",
+    "Nat.rec"
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The declaration's name |
+| `kind` | `def`, `theorem`, `axiom`, `inductive`, `constructor` or `recursor` |
+| `type` | The declaration's type, pretty-printed |
+| `dependencies` | The direct dependencies of its type and value, as the environment reports them (a name may repeat) |
+
+An unknown name is still `unknown declaration: NAME` on standard error
+with exit status 1, in both modes.
+
 ## `pylean inspect-axioms NAME`
 
 Prints the transitive axiom footprint of a declaration:
@@ -281,6 +312,29 @@ Nat.add depends on no axioms
 
 When a theorem does use axioms, each one is listed, one per line. This is
 the same footprint recorded in proof certificates.
+
+With `--json` the command prints one JSON object instead:
+
+```bash
+pylean inspect-axioms add_zero --json
+```
+
+```json
+{
+  "name": "add_zero",
+  "axioms": [],
+  "transitive": true
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The name that was asked about |
+| `axioms` | The axiom names in the footprint, in discovery order |
+| `transitive` | Always `true`: the list is the transitive footprint, not just the direct axioms |
+
+An unknown name is `unknown declaration: NAME` on standard error with exit
+status 1, in both modes.
 
 ## `pylean search PATTERN`
 

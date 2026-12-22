@@ -127,10 +127,12 @@ def _wp(stmt, Q: Sym, obligations) -> Sym:
         return simplify(subst(Q, {stmt.name: value}))
 
     if isinstance(stmt, If):
+        # Both branches must establish Q under their respective guards:
+        # conjoining the branch obligations never drops a branch.
         then_wp = _wp_seq(stmt.then, Q, obligations)
         else_wp = _wp_seq(stmt.orelse, Q, obligations)
-        return simplify(Or(Implies(stmt.cond, then_wp),
-                           Implies(Not(stmt.cond), else_wp)))
+        return simplify(And(Implies(stmt.cond, then_wp),
+                            Implies(Not(stmt.cond), else_wp)))
 
     if isinstance(stmt, While):
         # invariant init:   I  must hold before the loop

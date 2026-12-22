@@ -366,7 +366,7 @@ pylean normalize "2 + 3"
 
 Unparseable input prints `could not parse the expression` and exits 1.
 
-## `pylean verify-program FILE`
+## `pylean verify-program FILE [--json]`
 
 Imports a Python file, finds functions decorated with `@contract`, and
 verifies them:
@@ -408,6 +408,44 @@ evidence.
 
 Exit status is 0 when every function verifies, 1 otherwise. A file with
 no `@contract` functions prints `no @contract functions found in FILE`.
+
+### `pylean verify-program FILE --json`
+
+With `--json` the command prints the verification result as JSON instead
+of the rendered report: one object per `@contract` function, each with the
+function's name, whether it verified, and its obligations.
+
+```json
+[
+  {
+    "function": "increment",
+    "verified": true,
+    "obligations": [
+      {
+        "kind": "postcondition",
+        "status": "VERIFIED",
+        "formula": "Implies(left=Le(left=IntVal(value=0), right=Var(name='x')), right=Eq(left=Add(left=Var(name='x'), right=IntVal(value=1)), right=Add(left=Var(name='x'), right=IntVal(value=1))))"
+      }
+    ]
+  }
+]
+```
+
+The fields are:
+
+| Field | Meaning |
+| --- | --- |
+| `function` | The decorated function's name |
+| `verified` | `true` when every obligation of that function was discharged |
+| `obligations` | One `{kind, status, formula}` object per obligation; `status` is `VERIFIED` or `FAILED` |
+
+The exit status is unchanged by `--json`: 0 when every function verifies,
+1 when any obligation is `FAILED` (or a file cannot be loaded or a
+function cannot be verified). A load error is not a verification result,
+so it is still reported on standard error -- with or without `--json` --
+and no JSON document is printed, exactly as `report --json` behaves.
+Without `--json` the human-readable report above is printed byte for
+byte.
 
 ## `pylean report FILE [--json]`
 

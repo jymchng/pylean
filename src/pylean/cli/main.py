@@ -11,7 +11,8 @@ Commands::
     pylean inspect-axioms NAME [--json]  list the axiom footprint of a theorem
     pylean search PATTERN         search declarations by name
     pylean normalize EXPR         normalise a numeric expression
-    pylean verify-program file.py verify contract-annotated functions
+    pylean verify-program file.py [--json]
+                                 verify contract-annotated functions
     pylean report file.py         verification report (JSON with --json)
     pylean version                print the version
 """
@@ -472,7 +473,7 @@ def _verify_file(path: str, as_json: bool) -> int:
 
 
 def cmd_verify_program(args) -> int:
-    return _verify_file(args.file, as_json=False)
+    return _verify_file(args.file, as_json=getattr(args, "json", False))
 
 
 def cmd_report(args) -> int:
@@ -530,6 +531,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("verify-program", help="verify contract-annotated "
                                                "functions in a file")
     p.add_argument("file")
+    p.add_argument("--json", action="store_true",
+                   help="print a machine-readable report")
     p.set_defaults(fn=cmd_verify_program)
 
     p = sub.add_parser("report", help="verification report (JSON with --json)")

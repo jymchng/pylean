@@ -289,7 +289,12 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
         return _bind_wp("__result__", stmt.value, Q)
 
     if isinstance(stmt, Fail):
-        obligations.append(("unsupported construct", BoolVal(False)))
+        # The reason is part of the obligation's name: a report that says only
+        # "unsupported construct" leaves the reader with no idea which
+        # construct to add next, and a contract that failed to translate is
+        # exactly the case where the reason is all there is.
+        obligations.append(("unsupported construct: " + stmt.reason,
+                            BoolVal(False)))
         return Q
 
     raise TypeError("unknown statement: " + repr(stmt))

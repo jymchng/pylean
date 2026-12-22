@@ -189,7 +189,8 @@ class TestWpSimpleStatements:
     def test_fail_reports_an_unprovable_obligation(self):
         result, obligations = wp([Fail("no for loops")], Q)
         assert result == Q
-        assert obligations == [("unsupported construct", BoolVal(False))]
+        assert obligations == [("unsupported construct: no for loops",
+                                BoolVal(False))]
 
     def test_unknown_statement_raises_type_error(self):
         with pytest.raises(TypeError, match="unknown statement"):

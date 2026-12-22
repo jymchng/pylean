@@ -107,14 +107,25 @@ class TestWpSimpleStatements:
                        Eq(Var("__result__"), IntVal(2)))
         assert result == Eq(Add(Var("x"), IntVal(1)), IntVal(2))
 
-    def test_assert_conjoins_condition(self):
+    def test_assert_requires_condition_and_keeps_it_as_hypothesis(self):
+        """wp(assert p, Q) = p and (p -> Q): Q is proved under p."""
         result, obligations = wp([Assert(Var("p"), "boom")], Q)
-        assert result == And(Var("p"), Q)
-        assert obligations == [("assertion boom", Implies(BoolVal(True), Var("p")))]
+        assert result == And(Var("p"), Implies(Var("p"), Q))
+        assert obligations == []
 
-    def test_assert_without_message_keeps_empty_label(self):
-        _, obligations = wp([Assert(Var("p"))], Q)
-        assert obligations[0][0] == "assertion "
+    def test_assert_adds_no_side_obligation(self):
+        """The assertion lives in the weakest precondition (where the path
+        condition is available), not in a separate obligation that could
+        not see it."""
+        _, obligations = wp([Assert(Var("p"), "boom")], Q)
+        assert obligations == []
+
+    def test_assert_in_if_branch_composes_with_the_if_rule(self):
+        stmt = If(Var("c"), [Assert(Var("p"))], [])
+        result, _ = wp([stmt], Q)
+        then_wp = And(Var("p"), Implies(Var("p"), Q))
+        assert result == And(Implies(Var("c"), then_wp),
+                             Implies(Not(Var("c")), Q))
 
     def test_fail_reports_an_unprovable_obligation(self):
         result, obligations = wp([Fail("no for loops")], Q)

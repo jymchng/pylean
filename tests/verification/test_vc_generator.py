@@ -127,6 +127,30 @@ def branch_no_else_failed(x: int) -> int:
 
 
 @contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result == x)
+def assert_verified(x: int) -> int:
+    assert x >= 0
+    return x
+
+
+@contract
+@ensures(lambda x, result: result == x)
+def assert_failed(x: int) -> int:
+    assert x > 0
+    return x
+
+
+@contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result == x)
+def assert_in_branch(x: int) -> int:
+    if x > 0:
+        assert x > 0
+    return x
+
+
+@contract
 @invariant(lambda n: n >= 0)
 def counted(n: int) -> int:
     return n
@@ -793,6 +817,32 @@ class TestVerifyProgram:
         report = verify_program(branch_no_else_failed)
         assert report.verified is False
         assert report.obligations[-1].status == "FAILED"
+
+    def test_assert_that_is_provable_verifies(self):
+        """`assert x >= 0` under `requires x >= 0` is discharged: the
+        assertion is conjoined into the wp and kept as a hypothesis."""
+        report = verify_program(assert_verified)
+        assert report.verified is True
+        assert report.partially_verified is False
+        assert [o.status for o in report.obligations] == ["VERIFIED"]
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_assert_that_cannot_be_discharged_is_failed(self):
+        """Nothing implies x > 0, so the assertion stays FAILED -- and the
+        report is never VERIFIED just because the postcondition is an
+        identity."""
+        report = verify_program(assert_failed)
+        assert report.verified is False
+        assert report.partially_verified is False
+        assert report.obligations[-1].status == "FAILED"
+        assert "Result:  FAILED (obligations remain unresolved)" in report.render()
+
+    def test_assert_inside_if_branch_composes_with_the_if_rule(self):
+        """The branch's guard is the premise for the assertion inside it."""
+        report = verify_program(assert_in_branch)
+        assert report.verified is True
+        assert [o.status for o in report.obligations] == ["VERIFIED"]
+        assert "Result:  VERIFIED" in report.render()
 
     def test_custom_discharger_status_is_recorded(self):
         def solver_discharger(formula):

@@ -156,6 +156,20 @@ division and exceptions in its own symbolic language.
 - `api.py` provides `@theorem`, `@prove`, `@simp`, `@inductive`,
   `axiom`, `declare_def` and the default environment.
 
+The two renderings have different jobs. `interactive/pretty.py` is for a
+human reading a goal; the kernel's `Expr.to_string` is the one with an
+inverse - `cli/certificate.py`'s `parse_term`, which
+`certificate-verify` uses to rebuild a certificate's statement and proof
+term from text. That pair carries a round-trip property:
+`tests/kernel/test_printer_roundtrip.py` renders the type and, where it
+has one, the value of every stdlib declaration, parses the text back with
+the verifier's own name resolution and asserts the rebuilt term is
+*definitionally equal* to the original (79 declarations, 124 terms).
+Two shapes are documented limits of the text rather than of the parser:
+a shadowed binder name cannot name the binder it shadows, and a binder
+literally named `fun` or `let` collides with the parser's keyword
+dispatch.
+
 ## End-to-end: checking a theorem file
 
 1. `pylean check file.py` resets the default environment to a fresh

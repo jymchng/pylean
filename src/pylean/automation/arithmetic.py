@@ -55,24 +55,34 @@ def _eval_nat(e: Expr, red: Reducer):
 
 
 def norm_num_goal(state) -> bool:
-    """If the goal is a closed equation between numerals, close it with
-    rfl after normalisation.  Returns True on success."""
+    """Normalise both sides of the goal and close it by reflexivity.
+
+    Closed numerals are evaluated first (``2 + 3`` is ``5``), which also
+    rejects an unequal pair cheaply.  Beyond that the judge is conversion:
+    the kernel reduces both sides fully, and truncating subtraction reduces
+    on open terms as well (``n - 0`` is ``n``, ``succ a - 1`` is ``a``), so
+    a goal like ``n - 0 = n`` is reflexive.  Only when the two sides really
+    do convert is the ``rfl`` proof built - a goal that does not convert is
+    left open rather than reported as proved.
+    """
     from pylean.tactics.engine import tactic_rfl, TacticError
     red = Reducer(state.env)
     tc = TypeChecker(state.env, metas=state.metas)
     g = state.current
-    goal_w = red.whnf(g.ty)
+    goal_w = red.whnf(state.metas.deref(g.ty))
     head, args = unfold_app(goal_w)
     if not (isinstance(head, Const) and head.name == "Eq" and len(args) == 3):
         return False
     _ty, lhs, rhs = args
-    if not (_is_closed(lhs) and _is_closed(rhs)):
-        return False
     lv = _eval_nat(lhs, red)
     rv = _eval_nat(rhs, red)
-    if lv is None or rv is None:
-        # not numerals: still allow rfl on closed arithmetic expressions
-        pass
+    if lv is not None and rv is not None and lv != rv:
+        return False
+    try:
+        if not tc.is_def_eq(lhs, rhs):
+            return False
+    except KernelError:
+        return False
     try:
         tactic_rfl()
         return True

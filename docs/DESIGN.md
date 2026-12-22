@@ -185,8 +185,13 @@ discipline:
 - **`tauto`** (`automation/tauto.py`) is a depth-limited intuitionistic
   propositional search built from ordinary tactics (`MAX_DEPTH = 12`).
 - **`norm_num`** (`automation/arithmetic.py`) evaluates closed `Nat`
-  subterms and proves the rewritten goal by reflexivity
-  (`MAX_NUMERAL = 4096`).
+  subterms and proves the goal by reflexivity (`MAX_NUMERAL = 4096`).
+  Conversion is the judge, not a syntactic match, so it also closes goals
+  that normalise to the same term with the variables still in them:
+  truncating subtraction (`Nat.sub`, `Nat.pred` in `stdlib/nat.py`)
+  reduces on open terms, and `n - 0 = n` and `succ a - 1 = a` are
+  reflexive. A goal whose sides do not convert -- `n - 1 = n`, `a - 0 = b`
+  -- is left open; the tactic never reports a proof it does not have.
 - **Proof search** (`automation/search.py`) explores tactic sequences
   with depth-first, breadth-first or iterative-deepening strategies and
   hard limits (`max_depth=12`, `max_states=5000`, `max_time_s=20.0`).

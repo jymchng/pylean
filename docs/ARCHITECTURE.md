@@ -82,6 +82,14 @@ The trust argument and the specific checks are described in
 [trusted_computing_base.md](trusted_computing_base.md); the type rules are
 in [type_theory.md](type_theory.md).
 
+Certificates are only independently re-checkable if their serialised form
+survives the round trip: every standard-library theorem's certificate is
+rendered with `to_dict`, written as JSON, read back with
+`pylean.cli.certificate.load_certificate` and accepted again by
+`check_certificate`, with the same axiom footprint. `tests/kernel/`
+pins that for the whole stdlib, and pins the other direction too: documents
+with a corrupted proof term, axiom list or kernel version are rejected.
+
 ## The untrusted layers
 
 ### Front end and module system

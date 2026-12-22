@@ -55,6 +55,8 @@ from pylean.verification.weakest_precondition import (
     While,
     Assert,
     Return,
+    Break,
+    Continue,
     Fail,
     wp,
     safety_obligations,
@@ -319,6 +321,10 @@ class _BodyTranslator:
             cond = _translate_expr(s.test, scope)
             msg = s.msg.id if isinstance(s.msg, pyast.Name) else ""
             return [Assert(cond, msg)], scope
+        if isinstance(s, pyast.Break):
+            return [Break()], scope
+        if isinstance(s, pyast.Continue):
+            return [Continue()], scope
         if isinstance(s, pyast.While):
             cond = _translate_expr(s.test, scope)
             body = self.translate_list(s.body, scope)

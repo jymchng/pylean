@@ -13,6 +13,15 @@ Python semantics modelled:
   obligation is generated for the divisor),
 * subscript on a list of known length raises ``IndexError`` for out-of
   range indices (a bounds obligation is generated).
+
+``break`` and ``continue`` are handled compositionally rather than by
+unrolling: inside a loop body ``continue`` has the invariant as its
+postcondition (the rest of the body is skipped and the next iteration
+starts from the invariant) and ``break`` has the loop's own
+postcondition (the rest of the loop is skipped and the state at the
+break has to satisfy what follows the loop).  Both are folded into the
+loop-invariant preservation obligation, so a break path that cannot
+establish the postcondition is reported as FAILED, never accepted.
 """
 
 from __future__ import annotations
@@ -94,8 +103,42 @@ class Return:
 
 
 @dataclass
+class Break:
+    """Exit the innermost loop.
+
+    Its wp is that loop's postcondition: the state at a ``break`` has to
+    satisfy whatever the code after the loop expects.  (The loop invariant
+    also holds there, but it is already guaranteed by the path condition, so
+    requiring it again would only weaken what the discharger is handed.)
+    """
+
+
+@dataclass
+class Continue:
+    """Jump to the next iteration of the innermost loop.
+
+    Its wp is that loop's invariant: the rest of the body is skipped, and the
+    state must satisfy the invariant the next iteration starts from.
+    """
+
+
+@dataclass
 class Fail:                        # an unsupported construct
     reason: str
+
+
+@dataclass
+class _Loop:
+    """What `break` and `continue` mean inside one loop body.
+
+    ``invariant`` is the loop's invariant (where `continue` lands) and
+    ``post`` is the loop's own postcondition (where `break` lands).  The
+    While rule puts one of these in scope for its body, replacing any
+    context of an enclosing loop, so a `break` always exits the innermost
+    one.
+    """
+    invariant: Sym
+    post: Sym
 
 
 def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
@@ -109,14 +152,14 @@ def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
     return result, obligations
 
 
-def _wp_seq(stmts: List, Q: Sym, obligations) -> Sym:
+def _wp_seq(stmts: List, Q: Sym, obligations, loop=None) -> Sym:
     result = Q
     for stmt in reversed(stmts):
-        result = _wp(stmt, result, obligations)
+        result = _wp(stmt, result, obligations, loop)
     return simplify(result)
 
 
-def _wp(stmt, Q: Sym, obligations) -> Sym:
+def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
     if isinstance(stmt, Assign):
         return simplify(subst(Q, {stmt.name: stmt.value}))
 
@@ -129,17 +172,36 @@ def _wp(stmt, Q: Sym, obligations) -> Sym:
     if isinstance(stmt, If):
         # Both branches must establish Q under their respective guards:
         # conjoining the branch obligations never drops a branch.
-        then_wp = _wp_seq(stmt.then, Q, obligations)
-        else_wp = _wp_seq(stmt.orelse, Q, obligations)
+        then_wp = _wp_seq(stmt.then, Q, obligations, loop)
+        else_wp = _wp_seq(stmt.orelse, Q, obligations, loop)
         return simplify(And(Implies(stmt.cond, then_wp),
                             Implies(Not(stmt.cond), else_wp)))
+
+    if isinstance(stmt, (Break, Continue)):
+        # `break` leaves the loop, so the rest of the body (and of the loop)
+        # is replaced by the loop's postcondition; `continue` skips to the
+        # next iteration, whose precondition is the invariant.  Neither can
+        # occur outside a loop in a program the translator accepts, but the
+        # statement list is a public dataclass language, so an unhandled one
+        # is reported rather than silently treated as a no-op.
+        if loop is None:
+            obligations.append(("unsupported construct", BoolVal(False)))
+            return Q
+        return loop.post if isinstance(stmt, Break) else loop.invariant
 
     if isinstance(stmt, While):
         # invariant init:   I  must hold before the loop
         # invariant preservation:  I and cond -> wp(body, I)
         # exit:             I and not cond -> Q
+        #
+        # Inside the body `continue` re-establishes I and `break` has to
+        # establish Q, so both exits are folded into the preservation
+        # obligation: a break path whose state cannot satisfy the
+        # postcondition makes that obligation FAILED rather than silently
+        # leaving the loop.
         inv = stmt.invariant
-        body_wp = _wp_seq(stmt.body, inv, obligations)
+        inner = _Loop(inv, Q)
+        body_wp = _wp_seq(stmt.body, inv, obligations, inner)
         preserve = simplify(Implies(And(inv, stmt.cond), body_wp))
         obligations.append(("loop invariant preservation", preserve))
         if stmt.variant is not None:

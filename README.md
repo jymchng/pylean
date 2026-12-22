@@ -128,6 +128,8 @@ print(report.render())          # Result: VERIFIED
 Loops require an explicit invariant and optionally a termination variant:
 
 ```python
+from pylean.verification.vc_generator import contract
+
 @contract
 def count(n: int) -> int:
     i = 0

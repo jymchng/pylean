@@ -92,6 +92,41 @@ def wrong(x: int) -> int:
 
 
 @contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result == 5)
+def branch_verified(x: int) -> int:
+    if x > 0:
+        return 2 + 3
+    else:
+        return 5
+
+
+@contract
+@ensures(lambda x, result: result == x + 1)
+def branch_failed(x: int) -> int:
+    if x > 0:
+        return x + 1
+    else:
+        return x
+
+
+@contract
+@ensures(lambda x, result: result == x)
+def branch_no_else(x: int) -> int:
+    if x > 0:
+        return x
+    return x
+
+
+@contract
+@ensures(lambda x, result: result == x + 1)
+def branch_no_else_failed(x: int) -> int:
+    if x > 0:
+        return x + 1
+    return x
+
+
+@contract
 @invariant(lambda n: n >= 0)
 def counted(n: int) -> int:
     return n
@@ -728,6 +763,36 @@ class TestVerifyProgram:
         assert report.obligations[0].formula == \
             S.Implies(BoolVal(True), Eq(X, IntVal(42)))
         assert "Result:  FAILED (obligations remain unresolved)" in report.render()
+
+    def test_if_else_verified_when_both_branches_establish_the_postcondition(self):
+        """Each branch's obligation is discharged (closed arithmetic) and the
+        report is VERIFIED -- the requires is part of the premise."""
+        report = verify_program(branch_verified)
+        assert report.verified is True
+        assert report.partially_verified is False
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert report.obligations[0].status == "VERIFIED"
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_if_else_failed_when_a_branch_breaks_the_postcondition(self):
+        """The else branch does not establish the postcondition, so the
+        conjoined obligation is FAILED -- never VERIFIED."""
+        report = verify_program(branch_failed)
+        assert report.verified is False
+        assert report.partially_verified is False
+        assert report.obligations[-1].status == "FAILED"
+        assert "Result:  FAILED (obligations remain unresolved)" in report.render()
+
+    def test_no_else_branch_verified(self):
+        report = verify_program(branch_no_else)
+        assert report.verified is True
+
+    def test_no_else_branch_checks_the_fallthrough(self):
+        """With no else, the fall-through path is the implicit else branch;
+        it breaks the postcondition here, so the report is FAILED."""
+        report = verify_program(branch_no_else_failed)
+        assert report.verified is False
+        assert report.obligations[-1].status == "FAILED"
 
     def test_custom_discharger_status_is_recorded(self):
         def solver_discharger(formula):

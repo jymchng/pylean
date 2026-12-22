@@ -44,6 +44,7 @@ from pylean.verification.semantics import (
     Or,
     Not,
     Implies,
+    Ite,
     c,
     to_string,
     free_vars,
@@ -194,6 +195,10 @@ def _translate_expr(node: pyast.expr, scope: Dict[str, Sym]) -> Sym:
         if isinstance(op, pyast.GtE):
             return Le(right, left)
         raise ValueError("unsupported comparison")
+    if isinstance(node, pyast.IfExp):
+        return Ite(_translate_expr(node.test, scope),
+                   _translate_expr(node.body, scope),
+                   _translate_expr(node.orelse, scope))
     if isinstance(node, pyast.BoolOp):
         values = [_translate_expr(v, scope) for v in node.values]
         result = values[-1]

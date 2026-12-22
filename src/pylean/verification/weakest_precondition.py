@@ -41,6 +41,7 @@ from pylean.verification.semantics import (
     Lt,
     BoolVal,
     IntVal,
+    Ite,
     Var,
     ListLen,
     c,
@@ -159,9 +160,25 @@ def _wp_seq(stmts: List, Q: Sym, obligations, loop=None) -> Sym:
     return simplify(result)
 
 
+def _bind_wp(name: str, value: Sym, Q: Sym) -> Sym:
+    """Weakest precondition of ``name := value`` with respect to ``Q``.
+
+    A conditional expression is case-split rather than substituted as a
+    value: ``wp(x := a if c else b, Q)`` is
+    ``(c -> Q[a/x]) and (not c -> Q[b/x])``, the same conjunction the if
+    statement produces, and never a disjunction that would let one branch
+    stand in for the other.
+    """
+    if isinstance(value, Ite):
+        return simplify(And(
+            Implies(value.cond, _bind_wp(name, value.then, Q)),
+            Implies(Not(value.cond), _bind_wp(name, value.orelse, Q))))
+    return simplify(subst(Q, {name: value}))
+
+
 def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
     if isinstance(stmt, Assign):
-        return simplify(subst(Q, {stmt.name: stmt.value}))
+        return _bind_wp(stmt.name, stmt.value, Q)
 
     if isinstance(stmt, AugAssign):
         # `x op= e` is `x = x op e`, so its weakest precondition is the
@@ -236,7 +253,7 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
         return simplify(And(stmt.cond, Implies(stmt.cond, Q)))
 
     if isinstance(stmt, Return):
-        return simplify(subst(Q, {"__result__": stmt.value}))
+        return _bind_wp("__result__", stmt.value, Q)
 
     if isinstance(stmt, Fail):
         obligations.append(("unsupported construct", BoolVal(False)))
@@ -325,3 +342,7 @@ def _expr_safety(e: Sym, guard: Sym, obligations) -> None:
         _expr_safety(e.right, guard, obligations)
     elif isinstance(e, (Neg, Not)):
         _expr_safety(e.inner, guard, obligations)
+    elif isinstance(e, Ite):
+        _expr_safety(e.cond, guard, obligations)
+        _expr_safety(e.then, guard, obligations)
+        _expr_safety(e.orelse, guard, obligations)

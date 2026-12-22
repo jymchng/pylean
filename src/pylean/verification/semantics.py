@@ -177,6 +177,18 @@ class Implies(Sym):
 
 
 @dataclass(frozen=True)
+class Ite(Sym):
+    """A conditional expression ``then if cond else orelse``.
+
+    It is a value, not a proposition: ``wp`` case-splits on ``cond`` when the
+    expression is bound or returned, so neither branch is dropped.
+    """
+    cond: Sym
+    then: Sym
+    orelse: Sym
+
+
+@dataclass(frozen=True)
 class ListLen(Sym):
     name: str
 
@@ -201,6 +213,10 @@ def free_vars(e: Sym) -> List[str]:
             walk(node.right)
         elif isinstance(node, (Neg, Not)):
             walk(node.inner)
+        elif isinstance(node, Ite):
+            walk(node.cond)
+            walk(node.then)
+            walk(node.orelse)
         elif isinstance(node, ListLen):
             pass
         elif isinstance(node, ListElem):
@@ -221,6 +237,9 @@ def subst(e: Sym, mapping) -> Sym:
         return type(e)(subst(e.left, mapping), subst(e.right, mapping))
     if isinstance(e, (Neg, Not)):
         return type(e)(subst(e.inner, mapping))
+    if isinstance(e, Ite):
+        return Ite(subst(e.cond, mapping), subst(e.then, mapping),
+                   subst(e.orelse, mapping))
     if isinstance(e, ListElem):
         return ListElem(e.name, subst(e.index, mapping))
     return e
@@ -291,6 +310,15 @@ def simplify(e: Sym) -> Sym:
         if isinstance(inner, Not) and isinstance(e, Not):
             return inner.inner
         return type(e)(inner)
+    if isinstance(e, Ite):
+        cond = simplify(e.cond)
+        then = simplify(e.then)
+        orelse = simplify(e.orelse)
+        if isinstance(cond, BoolVal):
+            return then if cond.value else orelse
+        if then == orelse:
+            return then
+        return Ite(cond, then, orelse)
     return e
 
 
@@ -307,6 +335,9 @@ def to_string(e: Sym) -> str:
         return e.name + "[" + to_string(e.index) + "]"
     if isinstance(e, (Neg, Not)):
         return "(" + ("-" if isinstance(e, Neg) else "not ") + to_string(e.inner) + ")"
+    if isinstance(e, Ite):
+        return "(" + to_string(e.then) + " if " + to_string(e.cond) \
+            + " else " + to_string(e.orelse) + ")"
     op = {Add: "+", Sub: "-", Mul: "*", FloorDiv: "//", Mod: "%",
           Eq: "==", Lt: "<", Le: "<=", And: "and", Or: "or",
           Implies: "->"}[type(e)]

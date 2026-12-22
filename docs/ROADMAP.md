@@ -58,8 +58,6 @@ These are limitations visible in the code today, not promises.
 - **Optional backends are not bundled.** `z3` and `sympy` must be
   installed separately; the solver tests that exercise `sympy` skip when
   it is missing. PyLean itself has zero runtime dependencies.
-- **`pylean prove` is currently an alias of `pylean check`**
-  (`cli/main.py`); both check theorem/proof pairs.
 - **The verification front end covers a Python subset.** Obligations
   outside closed arithmetic and linear `Nat` reasoning stay `FAILED`
   unless an external solver answers -- and solver answers are not
@@ -82,8 +80,7 @@ These are limitations visible in the code today, not promises.
 - Certificate reconstruction for at least one solver backend, so a
   solver answer can become a kernel proof.
 - More automation lemmas and a larger `simp` set in the standard library.
-- Richer CLI behaviour for `prove` (e.g. separate statement/proof
-  checking modes) and machine-readable output for `check`.
+- Machine-readable output for `check` and `prove`.
 - More verified-Python constructs in the verification front end
   (additional statement forms and richer arithmetic discharge).
 - Packaging and release automation, including a documentation site.

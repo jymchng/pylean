@@ -40,6 +40,12 @@ from pylean.tactics.engine import ProofRunner, TacticError, CURRENT
 _DEFAULT_ENV: Optional[Environment] = None
 _REGISTRY: Dict[str, TheoremDecl] = {}
 
+# When not ``None``, ``@prove`` records its proof instead of running it, so a
+# caller (``pylean prove``) can check every statement before any proof.  The
+# list holds ``(theorem_name, statement, proof_function)`` tuples; the caller
+# runs them with :func:`_check_proof`.
+_DEFERRED_PROOFS: Optional[List] = None
+
 
 # ---------------------------------------------------------------------------
 # environment management
@@ -220,6 +226,18 @@ def _source(f: Callable) -> str:
 # @prove
 # ---------------------------------------------------------------------------
 
+def _check_proof(env: Environment, thm_name: str, statement: Expr,
+                 f: Callable) -> Expr:
+    """Run a proof script against ``statement`` and admit it only if the
+    kernel accepts the resulting term."""
+    runner = ProofRunner(env)
+    proof = runner.run(thm_name, statement, f)
+    proven = TheoremDecl(thm_name, (), statement, proof)
+    env.add(proven)          # admitted only after the kernel checked it
+    _REGISTRY[thm_name] = proven
+    return proof
+
+
 def prove(theorem_obj: Callable) -> Callable:
     """Attach an interactive proof to a declared theorem.
 
@@ -234,11 +252,20 @@ def prove(theorem_obj: Callable) -> Callable:
     statement = theorem_obj.__pylean_statement__
 
     def deco(f: Callable) -> Callable:
-        runner = ProofRunner(env)
-        proof = runner.run(thm_name, statement, f)
-        proven = TheoremDecl(thm_name, (), statement, proof)
-        env.add(proven)          # admitted only after the kernel checked it
-        _REGISTRY[thm_name] = proven
+        if _DEFERRED_PROOFS is not None:
+            _DEFERRED_PROOFS.append((thm_name, statement, f))
+
+            @functools.wraps(f)
+            def deferred(*a, **k):
+                decl = _REGISTRY.get(thm_name)
+                if decl is None or decl.value is None:
+                    raise KernelError(
+                        "theorem '%s' has a deferred proof that has not been "
+                        "checked yet" % thm_name)
+                return decl
+            deferred.__pylean_proof__ = None
+            return deferred
+        proof = _check_proof(env, thm_name, statement, f)
 
         @functools.wraps(f)
         def wrapper(*a, **k):

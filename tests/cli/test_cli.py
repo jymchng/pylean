@@ -54,6 +54,43 @@ def bad_thm(n: Nat):
     return n + 1
 '''
 
+PROOF_ERROR_MODULE = '''\
+from __future__ import annotations
+from pylean.api import theorem, prove
+from pylean.tactics import intro
+
+
+@theorem
+def unfinished(n: Nat):
+    return n == n
+
+
+@prove(unfinished)
+def unfinished_proof():
+    intro("n")
+'''
+
+STATEMENT_BEFORE_PROOF_MODULE = '''\
+from __future__ import annotations
+from pylean.api import theorem, prove
+from pylean.tactics import intro
+
+
+@theorem
+def good_one(n: Nat):
+    return n == n
+
+
+@prove(good_one)
+def good_one_proof():
+    intro("n")
+
+
+@theorem
+def bad_statement(n: Nat):
+    return n + 1
+'''
+
 SYNTAX_ERROR_MODULE = '''\
 def broken(:
     pass
@@ -272,14 +309,42 @@ def test_check_kernel_error_file(tmp_path, capsys):
     assert "bad_thm" in err or "not-a-type" in err
 
 
-def test_prove_behaves_like_check(tmp_path, capsys):
-    """``prove`` is an alias of ``check`` for both outcomes."""
+def test_prove_checks_statements_then_proofs(tmp_path, capsys):
+    """``prove`` reports checked statements and then proved theorems."""
     good = _write(tmp_path, "prove_good.py", GOOD_MODULE)
-    bad = _write(tmp_path, "prove_bad.py", KERNEL_ERROR_MODULE)
     assert main(["prove", good]) == 0
-    assert "checked 1 declaration(s):" in capsys.readouterr().out
-    assert main(["prove", bad]) == 1
-    assert "KERNEL ERROR" in capsys.readouterr().err
+    out = capsys.readouterr().out
+    assert "checked 1 statement(s)" in out
+    assert "proved 1 theorem(s):" in out
+    assert "  my_refl" in out
+
+
+def test_prove_statement_error_is_reported_without_running_proof(tmp_path,
+                                                                capsys):
+    """A statement that does not type-check stops before any proof runs.
+
+    ``good_one``'s proof is itself incomplete: if proofs ran first this file
+    would report a proof error.  Instead the statement error for the later
+    theorem is reported.
+    """
+    path = _write(tmp_path, "prove_stmt_bad.py", STATEMENT_BEFORE_PROOF_MODULE)
+    assert main(["prove", path]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("STATEMENT ERROR:")
+    assert "PROOF ERROR" not in err
+
+
+def test_prove_proof_error_after_statement_checks(tmp_path, capsys):
+    """A well-typed statement with a failing proof exits non-zero.
+
+    The failure is reported as a proof error, not a statement error.
+    """
+    path = _write(tmp_path, "prove_proof_bad.py", PROOF_ERROR_MODULE)
+    assert main(["prove", path]) == 1
+    captured = capsys.readouterr()
+    assert "checked 1 statement(s)" in captured.out
+    assert captured.err.startswith("PROOF ERROR (unfinished):")
+    assert "STATEMENT ERROR" not in captured.err
 
 
 # ---------------------------------------------------------------------------

@@ -365,6 +365,36 @@ Nat.add
 (1 match(es))
 ```
 
+With `--json` the command prints one JSON array instead of the human text,
+one `{name, kind, type}` object per match and in the same order, and exits 0
+(also when nothing matches, which prints `[]`):
+
+```bash
+pylean search Nat.add --json
+```
+
+```json
+[
+  {
+    "name": "Nat.add",
+    "kind": "def",
+    "type": "Nat -> Nat -> Nat"
+  }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The declaration's name |
+| `kind` | `def`, `theorem`, `axiom`, `inductive`, `constructor` or `recursor` |
+| `type` | The declaration's type, pretty-printed |
+
+A pattern with no matches prints `[]`:
+
+```json
+[]
+```
+
 ## `pylean normalize EXPR`
 
 Normalises a closed numeric expression. The parser accepts decimal

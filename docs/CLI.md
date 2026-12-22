@@ -451,8 +451,23 @@ code runs -- only point this command at files you trust. Contract
 expressions themselves are translated from their AST, not executed as
 evidence.
 
-Exit status is 0 when every function verifies, 1 otherwise. A file with
-no `@contract` functions prints `no @contract functions found in FILE`.
+Exit status maps from the report status, and a script may branch on it:
+
+| Result | Meaning | Exit status |
+| --- | --- | --- |
+| `VERIFIED` | every obligation of every function was discharged | 0 |
+| `PARTIALLY VERIFIED` | at least one obligation is not `FAILED`, but not all are `VERIFIED` -- a mix of `VERIFIED` and `FAILED`, or only `UNVERIFIED (solver)` evidence | 1 |
+| `FAILED` | every outstanding obligation is `FAILED` | 1 |
+| no `@contract` functions | nothing to verify | 0 |
+| load error, or a function the verifier cannot analyse | not a verification result; the message goes to standard error | 1 |
+
+A solver answer is `UNVERIFIED (solver)` and is never a theorem, so a
+report whose only evidence is a solver answer is `PARTIALLY VERIFIED` and
+exits 1. `--json` does not change the mapping: the same input gives the
+same exit status in both modes.
+
+A file with no `@contract` functions prints
+`no @contract functions found in FILE`.
 
 ### `pylean verify-program FILE --json`
 
@@ -484,9 +499,10 @@ The fields are:
 | `verified` | `true` when every obligation of that function was discharged |
 | `obligations` | One `{kind, status, formula}` object per obligation; `status` is `VERIFIED` or `FAILED` |
 
-The exit status is unchanged by `--json`: 0 when every function verifies,
-1 when any obligation is `FAILED` (or a file cannot be loaded or a
-function cannot be verified). A load error is not a verification result,
+The exit status is unchanged by `--json` -- it follows the table above:
+0 only for `VERIFIED`, 1 for `PARTIALLY VERIFIED` (including solver-only
+evidence), `FAILED`, a file that cannot be loaded or a function that
+cannot be verified. A load error is not a verification result,
 so it is still reported on standard error -- with or without `--json` --
 and no JSON document is printed, exactly as `report --json` behaves.
 Without `--json` the human-readable report above is printed byte for
@@ -517,7 +533,9 @@ pylean report increment.py --json
 ```
 
 Without `--json` it prints the same human-readable report as
-`verify-program`.
+`verify-program`. The exit status is the same table for both commands and
+both modes: 0 only for `VERIFIED`, 1 for `PARTIALLY VERIFIED`, `FAILED`, a
+load error or a function the verifier cannot analyse.
 
 ## `pylean certificate-verify FILE [--json]`
 

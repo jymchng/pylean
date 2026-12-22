@@ -90,6 +90,10 @@ class While:
     body: List
     invariant: Sym
     variant: Optional[Sym] = None     # termination measure (decreases)
+    # Where the loop is written, used to attribute its obligations in the
+    # report ("line 12").  Empty for a hand-built statement, which keeps the
+    # bare obligation names.
+    label: str = ""
 
 
 @dataclass
@@ -137,9 +141,16 @@ class _Loop:
     While rule puts one of these in scope for its body, replacing any
     context of an enclosing loop, so a `break` always exits the innermost
     one.
+
+    ``ambient`` is the conjunction of this loop's invariant with every
+    enclosing loop's invariant: those hold at this point, so a nested loop's
+    preservation obligation may assume them.  It is what keeps an inner
+    loop's obligation from being discharged (or blamed) using only the
+    outer bookkeeping.
     """
     invariant: Sym
     post: Sym
+    ambient: Sym
 
 
 def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
@@ -226,18 +237,22 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
         # postcondition makes that obligation FAILED rather than silently
         # leaving the loop.
         inv = stmt.invariant
-        inner = _Loop(inv, Q)
+        outer = loop.ambient if loop is not None else BoolVal(True)
+        ambient = simplify(And(outer, inv))
+        inner = _Loop(inv, Q, ambient)
         body_wp = _wp_seq(stmt.body, inv, obligations, inner)
-        preserve = simplify(Implies(And(inv, stmt.cond), body_wp))
-        obligations.append(("loop invariant preservation", preserve))
+        preserve = simplify(Implies(And(ambient, stmt.cond), body_wp))
+        obligations.append((_loop_kind("loop invariant preservation", stmt),
+                            preserve))
         if stmt.variant is not None:
             # termination: the variant strictly decreases and stays >= 0
             decrease = simplify(Implies(
-                And(inv, stmt.cond),
+                And(ambient, stmt.cond),
                 And(Le(IntVal(0), stmt.variant),
                     Lt(stmt.variant,
                        subst(stmt.variant, _read_only(stmt.body))))))
-            obligations.append(("termination variant", decrease))
+            obligations.append((_loop_kind("termination variant", stmt),
+                                decrease))
         return simplify(And(inv, Implies(Not(stmt.cond), Q)))
 
     if isinstance(stmt, Assert):
@@ -265,6 +280,19 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
 def Add_of(a, b):
     from pylean.verification.semantics import Add as SAdd
     return SAdd(a, b) if isinstance(a, Sym) else a
+
+
+def _loop_kind(kind: str, stmt: "While") -> str:
+    """The obligation name, attributed to the loop that produced it.
+
+    A report with two loops otherwise prints two identical
+    `loop invariant preservation` lines and a reader cannot tell which one
+    failed.  The source line is what `vc_generator` records; a hand-built
+    While has no label and keeps the bare name.
+    """
+    if stmt.label:
+        return kind + " (" + stmt.label + ")"
+    return kind
 
 
 def _read_only(body: List) -> Dict[str, Sym]:

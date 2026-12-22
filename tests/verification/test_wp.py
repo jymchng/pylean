@@ -345,11 +345,37 @@ class TestWpBreakContinue:
         _, obligations = wp([outer], Q)
         assert [k for k, _ in obligations] == [
             "loop invariant preservation", "loop invariant preservation"]
+        # the inner loop's obligation assumes the outer invariant too
         assert obligations[0][1] == Implies(
-            And(Var("I2"), Var("b2")), Var("I1"))
+            And(And(Var("I1"), Var("I2")), Var("b2")), Var("I1"))
         assert obligations[1][1] == Implies(
             And(Var("I1"), Var("b1")),
             And(Var("I2"), Implies(Not(Var("b2")), Var("I1"))))
+
+    def test_nested_loops_are_attributed_to_their_own_loop(self):
+        """Each loop's obligations carry its own label, and the inner one is
+        discharged from the inner invariant with the outer one ambient."""
+        inner = While(Var("b2"), [], invariant=Var("I2"), label="line 6")
+        outer = While(Var("b1"), [inner], invariant=Var("I1"), label="line 3")
+        _, obligations = wp([outer], Q)
+        assert [k for k, _ in obligations] == [
+            "loop invariant preservation (line 6)",
+            "loop invariant preservation (line 3)"]
+        assert obligations[0][1] == Implies(
+            And(And(Var("I1"), Var("I2")), Var("b2")), Var("I2"))
+        assert obligations[1][1] == Implies(
+            And(Var("I1"), Var("b1")),
+            And(Var("I2"), Implies(Not(Var("b2")), Var("I1"))))
+
+    def test_nested_variant_obligations_are_attributed(self):
+        inner = While(Var("b2"), [], invariant=Var("I2"),
+                      variant=Var("v2"), label="line 6")
+        outer = While(Var("b1"), [inner], invariant=Var("I1"),
+                      variant=Var("v1"), label="line 3")
+        _, obligations = wp([outer], Q)
+        kinds = [k for k, _ in obligations]
+        assert kinds.count("termination variant (line 6)") == 1
+        assert kinds.count("termination variant (line 3)") == 1
 
     def test_break_outside_a_loop_is_reported(self):
         result, obligations = wp([Break()], Q)

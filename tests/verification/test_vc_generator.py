@@ -192,6 +192,36 @@ def early_break(n: int) -> int:
 
 
 @contract
+def nested_sum(n: int) -> int:
+    i = 0
+    # invariant: i == i
+    while i < n:
+        j = 0
+        # invariant: j == j
+        while j < n:
+            j = j + 1
+        i = i + 1
+    return i
+
+
+@contract
+def nested_inner_invariant_fails(n: int) -> int:
+    i = 0
+    # invariant: i == i
+    while i < n:
+        j = 0
+        # invariant: j == j
+        while j < n:
+            if j == 0:
+                break
+            j = j + 1
+        # the break path leaves j == 0, so this cannot hold on it
+        assert j == n
+        i = i + 1
+    return i
+
+
+@contract
 @requires(lambda n: n >= 0)
 @ensures(lambda n, result: result == n)
 def loop_continue(n: int) -> int:
@@ -664,7 +694,8 @@ class TestTranslateBody:
                 Lt(Var("for_i!2"), Var("n")),
                 [Assign("total!3", S.Add(Var("total!1"), Var("for_i!2"))),
                  Assign("for_i!2", S.Add(Var("for_i!2"), IntVal(1)))],
-                Le(IntVal(0), Var("total!1"))),
+                Le(IntVal(0), Var("total!1")),
+                label="line 4"),
             Return(Var("total!1")),
         ]
 
@@ -1167,8 +1198,9 @@ class TestVerifyProgram:
         report = verify_program(early_break)
         assert report.verified is True
         assert report.partially_verified is False
-        assert [o.kind for o in report.obligations] == [
-            "loop invariant preservation", "postcondition"]
+        kinds = [o.kind for o in report.obligations]
+        assert kinds[-1] == "postcondition"
+        assert kinds[0].startswith("loop invariant preservation (line ")
         assert all(o.status == "VERIFIED" for o in report.obligations)
         assert "Result:  VERIFIED" in report.render()
 
@@ -1179,6 +1211,33 @@ class TestVerifyProgram:
         assert report.verified is True
         assert "Result:  VERIFIED" in report.render()
 
+    def test_nested_loops_verify_and_are_attributed(self):
+        """Two loops in one function keep their own invariants; each
+        preservation obligation names the loop it belongs to."""
+        report = verify_program(nested_sum)
+        assert report.verified is True
+        assert report.partially_verified is False
+        preserve = [o.kind for o in report.obligations
+                    if o.kind.startswith("loop invariant preservation")]
+        assert len(preserve) == 2
+        assert preserve[0] != preserve[1]
+        assert all("line " in kind for kind in preserve)
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_failing_inner_loop_obligation_is_failed_not_verified(self):
+        """The inner loop's break path cannot establish `j == n`, so the
+        obligation attributed to the inner loop is FAILED and the report is
+        never VERIFIED."""
+        report = verify_program(nested_inner_invariant_fails)
+        assert report.verified is False
+        preserve = [o for o in report.obligations
+                    if o.kind.startswith("loop invariant preservation")]
+        assert len(preserve) == 2
+        inner = [o for o in preserve if "(line 8)" in o.kind]
+        assert len(inner) == 1
+        assert inner[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
     def test_break_path_that_violates_the_postcondition_is_failed(self):
         """The break leaves the loop with n == 1 while the postcondition
         asks for 0: the preservation obligation carries that break path and
@@ -1187,7 +1246,7 @@ class TestVerifyProgram:
         assert report.verified is False
         assert report.partially_verified is False
         preserve = report.obligations[0]
-        assert preserve.kind == "loop invariant preservation"
+        assert preserve.kind.startswith("loop invariant preservation (line ")
         assert preserve.status == "FAILED"
         assert "Result:  FAILED (obligations remain unresolved)" in report.render()
 
@@ -1199,7 +1258,8 @@ class TestVerifyProgram:
         assert report.verified is True
         assert report.partially_verified is False
         kinds = [o.kind for o in report.obligations]
-        assert "loop invariant preservation" in kinds
+        assert any(k.startswith("loop invariant preservation")
+                   for k in kinds)
         assert kinds[-1] == "postcondition"
         assert all(o.status == "VERIFIED" for o in report.obligations)
         assert "Result:  VERIFIED" in report.render()
@@ -1231,8 +1291,9 @@ class TestAugmentedAssignmentVerification:
         report = verify_program(accumulate_loop)
         assert report.verified is True
         assert report.partially_verified is False
-        assert [o.kind for o in report.obligations] == [
-            "loop invariant preservation", "postcondition"]
+        kinds = [o.kind for o in report.obligations]
+        assert kinds[-1] == "postcondition"
+        assert kinds[0].startswith("loop invariant preservation (line ")
         assert all(o.status == "VERIFIED" for o in report.obligations)
         assert "Result:  VERIFIED" in report.render()
 
@@ -1244,7 +1305,7 @@ class TestAugmentedAssignmentVerification:
         report = verify_program(accumulate_break)
         assert report.verified is False
         preserve = [o for o in report.obligations
-                    if o.kind == "loop invariant preservation"]
+                    if o.kind.startswith("loop invariant preservation")]
         assert len(preserve) == 1
         assert preserve[0].status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()

@@ -51,6 +51,17 @@ pytest tests/soundness                  # adversarial / rejection tests
 pytest --cov=pylean --cov-report=term    # coverage
 ```
 
+The examples under `examples/` are part of the suite: `tests/test_examples.py`
+runs every example through `examples/run_examples.py`'s own runner, the same
+check CI makes in its separate "Examples" step. Run just that file with
+
+```bash
+pytest tests/test_examples.py
+```
+
+and, while iterating, skip it with `pytest -m 'not examples'` (the marker is
+registered in `pyproject.toml`; without `-m` it runs by default).
+
 Without `sympy` installed, six solver tests fail (they import it
 directly); the rest of the suite passes. Install it with
 `pip install sympy` if you are touching the solver backends.

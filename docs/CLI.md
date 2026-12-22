@@ -38,11 +38,37 @@ KERNEL ERROR (type): type mismatch
 
 ## `pylean prove FILE`
 
-Checks theorem/proof pairs in a file. In 0.9.0 this is an alias for
-`pylean check`: both run the same module loader and kernel checking.
+Checks a file of theorem/proof pairs in two phases. First every
+`@theorem` statement is elaborated and type-checked; only then is each
+`@prove` script run. A wrong proof is therefore always reported against a
+statement that has already been accepted.
 
 ```bash
 pylean prove thms.py
+```
+
+```
+checked 1 statement(s)
+proved 1 theorem(s):
+  my_refl
+```
+
+A statement that does not type-check stops the command before any proof
+runs, and is reported as a statement error:
+
+```
+STATEMENT ERROR:
+KERNEL ERROR (not-a-type): expected a type, but this expression has type Nat
+  ...
+```
+
+A statement that type-checks but whose proof fails exits 1 with a
+proof-specific message:
+
+```
+checked 1 statement(s)
+PROOF ERROR (unfinished):
+proof of unfinished is incomplete: 1 goal(s) remain
 ```
 
 ## `pylean interactive [FILE]`

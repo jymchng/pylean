@@ -3,7 +3,7 @@
 Commands::
 
     pylean check file.py          elaborate and check all theorems in a file
-    pylean prove file.py          check theorem/proof pairs
+    pylean prove file.py          check statements, then theorem/proof pairs
     pylean interactive [file.py]  start an interactive proof session
     pylean inspect NAME           show a declaration and its dependencies
     pylean inspect-axioms NAME    list the axiom footprint of a theorem
@@ -53,7 +53,47 @@ def cmd_check(args) -> int:
 
 
 def cmd_prove(args) -> int:
-    return cmd_check(args)
+    """Check statements first, then proofs, reporting the two separately.
+
+    Loading the module with proofs deferred means every ``@theorem``
+    statement is elaborated and type-checked before any ``@prove`` script
+    runs.  A statement error is therefore reported on its own, and a proof
+    script is never run against a statement that failed to type-check.
+    """
+    from pylean import api
+    from pylean.tactics.engine import TacticError
+
+    env = api.reset_environment()
+    jobs = []
+    api._DEFERRED_PROOFS = jobs
+    try:
+        _load_user_module(env, args.file)
+    except KernelError as e:
+        print("STATEMENT ERROR:\n" + e.render(), file=sys.stderr)
+        return 1
+    except Exception as e:
+        print("ERROR: " + str(e), file=sys.stderr)
+        return 1
+    finally:
+        api._DEFERRED_PROOFS = None
+
+    print("checked %d statement(s)" % len(jobs))
+    sys.stdout.flush()
+    for thm_name, statement, proof_fn in jobs:
+        try:
+            api._check_proof(env, thm_name, statement, proof_fn)
+        except (KernelError, TacticError) as e:
+            detail = e.render() if isinstance(e, KernelError) else str(e)
+            print("PROOF ERROR (%s):\n%s" % (thm_name, detail),
+                  file=sys.stderr)
+            return 1
+        except Exception as e:
+            print("PROOF ERROR (%s): %s" % (thm_name, e), file=sys.stderr)
+            return 1
+    print("proved %d theorem(s):" % len(jobs))
+    for thm_name, _, _ in jobs:
+        print("  " + thm_name)
+    return 0
 
 
 def cmd_interactive(args) -> int:
@@ -265,7 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file")
     p.set_defaults(fn=cmd_check)
 
-    p = sub.add_parser("prove", help="check theorem/proof pairs in a file")
+    p = sub.add_parser("prove", help="check statements then proofs in a file")
     p.add_argument("file")
     p.set_defaults(fn=cmd_prove)
 

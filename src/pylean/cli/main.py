@@ -5,7 +5,7 @@ Commands::
     pylean check file.py [file.py ...] [--json]
                                  elaborate and check theorems in files or
                                  directories
-    pylean prove file.py          check statements, then theorem/proof pairs
+    pylean prove file.py [--json] check statements, then theorem/proof pairs
     pylean interactive [file.py]  start an interactive proof session
     pylean inspect NAME           show a declaration and its dependencies
     pylean inspect-axioms NAME    list the axiom footprint of a theorem
@@ -72,7 +72,7 @@ def _rejected_theorems(decls: List[str]) -> List[dict]:
     return theorems
 
 
-def _emit_check_json(payload: dict) -> None:
+def _emit_json(payload: dict) -> None:
     print(json.dumps(payload, indent=2))
 
 
@@ -98,6 +98,40 @@ def _expand_check_paths(paths: List[str]) -> List[str]:
     return expanded
 
 
+def _prove_entries(jobs, failed_at: Optional[int] = None,
+                   proofs_run: bool = True) -> List[dict]:
+    """Per-theorem statement/proof status for the deferred proof jobs.
+
+    ``jobs`` are in declaration order and proofs run in that order, so when
+    the proof at ``failed_at`` is rejected the ones before it are proven, it
+    is ``failed``, and the ones after it never ran.  With ``proofs_run``
+    false - a statement error stopped the file before any proof - every
+    statement that elaborated is reported as checked with no proof.
+    """
+    entries = []
+    for i, (name, _, _) in enumerate(jobs):
+        proof = "not_run"
+        if proofs_run:
+            if failed_at is None or i < failed_at:
+                proof = "ok"
+            elif i == failed_at:
+                proof = "failed"
+        entries.append({"name": name, "statement": "ok", "proof": proof})
+    return entries
+
+
+def _prove_json_payload(path: str, ok: bool, statements_checked: int,
+                        theorems, error: Optional[str] = None) -> dict:
+    """The machine-readable result of ``pylean prove --json FILE``."""
+    return {
+        "file": path,
+        "ok": ok,
+        "statements_checked": statements_checked,
+        "theorems": theorems,
+        "error": error,
+    }
+
+
 def _check_one(path: str, as_json: bool, show_path: bool) -> int:
     """Check one module; return 0 on success and 1 on any failure."""
     from pylean.api import reset_environment
@@ -110,7 +144,7 @@ def _check_one(path: str, as_json: bool, show_path: bool) -> int:
         decls = _load_user_module(env, path)
     except KernelError as e:
         if as_json:
-            _emit_check_json(_check_json_payload(
+            _emit_json(_check_json_payload(
                 path, False, _rejected_theorems(
                     sorted(set(env.decl_names()) - before)),
                 "KERNEL ERROR:\n" + e.render()))
@@ -119,7 +153,7 @@ def _check_one(path: str, as_json: bool, show_path: bool) -> int:
         return 1
     except Exception as e:
         if as_json:
-            _emit_check_json(_check_json_payload(
+            _emit_json(_check_json_payload(
                 path, False, _rejected_theorems(
                     sorted(set(env.decl_names()) - before)),
                 "ERROR: " + str(e)))
@@ -127,7 +161,7 @@ def _check_one(path: str, as_json: bool, show_path: bool) -> int:
             print(prefix + "ERROR: " + str(e), file=sys.stderr)
         return 1
     if as_json:
-        _emit_check_json(_check_json_payload(
+        _emit_json(_check_json_payload(
             path, True, _declared_theorems(decls)))
     else:
         print("checked %d declaration(s):" % len(decls))
@@ -164,40 +198,73 @@ def cmd_prove(args) -> int:
     statement is elaborated and type-checked before any ``@prove`` script
     runs.  A statement error is therefore reported on its own, and a proof
     script is never run against a statement that failed to type-check.
+
+    With ``--json`` the result is one object (``_prove_json_payload``) on
+    standard output and nothing on standard error; the exit status is the
+    same either way and the human text is unchanged without the flag.
     """
     from pylean import api
     from pylean.tactics.engine import TacticError
 
+    as_json = getattr(args, "json", False)
     env = api.reset_environment()
     jobs = []
     api._DEFERRED_PROOFS = jobs
     try:
         _load_user_module(env, args.file)
     except KernelError as e:
-        print("STATEMENT ERROR:\n" + e.render(), file=sys.stderr)
+        message = "STATEMENT ERROR:\n" + e.render()
+        if as_json:
+            _emit_json(_prove_json_payload(
+                args.file, False, len(jobs),
+                _prove_entries(jobs, proofs_run=False), message))
+        else:
+            print(message, file=sys.stderr)
         return 1
     except Exception as e:
-        print("ERROR: " + str(e), file=sys.stderr)
+        message = "ERROR: " + str(e)
+        if as_json:
+            _emit_json(_prove_json_payload(
+                args.file, False, len(jobs),
+                _prove_entries(jobs, proofs_run=False), message))
+        else:
+            print(message, file=sys.stderr)
         return 1
     finally:
         api._DEFERRED_PROOFS = None
 
-    print("checked %d statement(s)" % len(jobs))
-    sys.stdout.flush()
-    for thm_name, statement, proof_fn in jobs:
+    if not as_json:
+        print("checked %d statement(s)" % len(jobs))
+        sys.stdout.flush()
+    for index, (thm_name, statement, proof_fn) in enumerate(jobs):
         try:
             api._check_proof(env, thm_name, statement, proof_fn)
         except (KernelError, TacticError) as e:
             detail = e.render() if isinstance(e, KernelError) else str(e)
-            print("PROOF ERROR (%s):\n%s" % (thm_name, detail),
-                  file=sys.stderr)
+            message = "PROOF ERROR (%s):\n%s" % (thm_name, detail)
+            if as_json:
+                _emit_json(_prove_json_payload(
+                    args.file, False, len(jobs),
+                    _prove_entries(jobs, failed_at=index), message))
+            else:
+                print(message, file=sys.stderr)
             return 1
         except Exception as e:
-            print("PROOF ERROR (%s): %s" % (thm_name, e), file=sys.stderr)
+            message = "PROOF ERROR (%s): %s" % (thm_name, e)
+            if as_json:
+                _emit_json(_prove_json_payload(
+                    args.file, False, len(jobs),
+                    _prove_entries(jobs, failed_at=index), message))
+            else:
+                print(message, file=sys.stderr)
             return 1
-    print("proved %d theorem(s):" % len(jobs))
-    for thm_name, _, _ in jobs:
-        print("  " + thm_name)
+    if as_json:
+        _emit_json(_prove_json_payload(
+            args.file, True, len(jobs), _prove_entries(jobs)))
+    else:
+        print("proved %d theorem(s):" % len(jobs))
+        for thm_name, _, _ in jobs:
+            print("  " + thm_name)
     return 0
 
 
@@ -415,6 +482,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("prove", help="check statements then proofs in a file")
     p.add_argument("file")
+    p.add_argument("--json", action="store_true",
+                   help="print a machine-readable result")
     p.set_defaults(fn=cmd_prove)
 
     p = sub.add_parser("interactive", help="interactive proof session")

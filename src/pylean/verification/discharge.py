@@ -63,9 +63,12 @@ def default_discharger(formula: Sym) -> Tuple[str, str, List[str]]:
 
 
 def _is_trivially_valid(premise: Sym, conclusion: Sym) -> bool:
-    """Very small check: equality goals whose sides are syntactically equal
-    after simplification, or implications whose conclusion is implied by a
-    syntactically identical premise."""
+    """Very small check: goals already present in the premise, equality
+    goals whose sides are syntactically equal after simplification, or
+    implications whose conclusion is implied by a syntactically identical
+    premise."""
+    if _is_conjunct_of(premise, conclusion):
+        return True
     if isinstance(conclusion, Eq):
         return simplify(conclusion.left) == simplify(conclusion.right)
     if isinstance(conclusion, (Le, Lt)):
@@ -78,4 +81,22 @@ def _is_trivially_valid(premise: Sym, conclusion: Sym) -> bool:
     if isinstance(conclusion, Implies):
         return _is_trivially_valid(And(premise, conclusion.left),
                                    conclusion.right)
+    return False
+
+
+def _is_conjunct_of(premise: Sym, target: Sym) -> bool:
+    """True when ``target`` is ``premise`` itself or one of its conjuncts.
+
+    That is the one inequality-shaped step this checker can take soundly:
+    from ``p and q`` infer ``p`` (or ``q``).  An assertion's condition is
+    conjoined into the weakest precondition, and an ``if`` condition is
+    handed to the branch as a premise, so this is what discharges an assert
+    implied by the path condition -- and nothing weaker: ``p`` never
+    proves ``p and q``, and ``0 <= x`` never proves ``0 < x``.
+    """
+    if simplify(premise) == simplify(target):
+        return True
+    if isinstance(premise, And):
+        return (_is_conjunct_of(premise.left, target)
+                or _is_conjunct_of(premise.right, target))
     return False

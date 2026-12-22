@@ -56,8 +56,8 @@ These are limitations visible in the code today, not promises.
   spines; other higher-order problems fail rather than guess
   (`elaboration/unification.py`).
 - **Optional backends are not bundled.** `z3` and `sympy` must be
-  installed separately; six solver tests exercise `sympy` and fail
-  without it. PyLean itself has zero runtime dependencies.
+  installed separately; the solver tests that exercise `sympy` skip when
+  it is missing. PyLean itself has zero runtime dependencies.
 - **`pylean prove` is currently an alias of `pylean check`**
   (`cli/main.py`); both check theorem/proof pairs.
 - **The verification front end covers a Python subset.** Obligations

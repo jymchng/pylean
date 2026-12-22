@@ -45,6 +45,14 @@ def _mul(x, y):
     return napp(nconst("Nat.mul"), x, y)
 
 
+def _pred(x):
+    return napp(nconst("Nat.pred"), x)
+
+
+def _sub(x, y):
+    return napp(nconst("Nat.sub"), x, y)
+
+
 def _rfl(term):
     return napp(nconst("Eq.refl", U1), Nat, term)
 
@@ -84,6 +92,29 @@ def declare_nat(env: Environment) -> None:
     mul_ty = npi("n", Nat, npi("m", Nat, Nat))
     b.add_def("Nat.mul", to_de_brujin(mul_ty, []), to_de_brujin(mul_val, []))
 
+    # pred : Nat -> Nat  (pred zero = zero, pred (succ n) = n)
+    pred_val = nlam("n", Nat,
+                    _nat_rec(nlam("_n", Nat, Nat),
+                             Zero,
+                             nlam("k", Nat, nlam("ih", Nat, nvar("k"))),
+                             nvar("n"), level=level_one()))
+    b.add_def("Nat.pred", to_de_brujin(npi("n", Nat, Nat), []),
+              to_de_brujin(pred_val, []))
+
+    # sub : Nat -> Nat -> Nat  (truncated subtraction, recursing on the
+    # second argument: sub n zero = n, sub n (succ m) = pred (sub n m))
+    sub_val = nlam("n", Nat,
+                   nlam("m", Nat,
+                        _nat_rec(nlam("_k", Nat, Nat),
+                                 nvar("n"),
+                                 nlam("k", Nat,
+                                      nlam("ih", Nat,
+                                           napp(nconst("Nat.pred"),
+                                                nvar("ih")))),
+                                 nvar("m"), level=level_one())))
+    sub_ty = npi("n", Nat, npi("m", Nat, Nat))
+    b.add_def("Nat.sub", to_de_brujin(sub_ty, []), to_de_brujin(sub_val, []))
+
     # le : Nat -> Nat -> Prop  (parameter n, index m)
     le_refl = ntelescope(
         [("n", Nat, BinderInfo.DEFAULT)],
@@ -104,6 +135,7 @@ def declare_nat(env: Environment) -> None:
 
     _prove_add(env, b)
     _prove_mul(env, b)
+    _prove_sub(env, b)
     _prove_le(env, b)
 
 
@@ -486,6 +518,46 @@ def _prove_mul(env: Environment, b: TermBuilder) -> None:
                     napp(nconst("mul_comm"), _succ(Zero), nvar("n")),
                     napp(nconst("mul_one"), nvar("n"))))
     b.add_theorem("one_mul", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+
+def _prove_sub(env: Environment, b: TermBuilder) -> None:
+    # Every lemma here is iota alone - the definitions recurse on a
+    # constructor - so each proof is `rfl` and the kernel still checks it.
+
+    # -- pred_zero : pred zero = zero -----------------------------------------
+    ty = _n_eq(_pred(Zero), Zero)
+    b.add_theorem("pred_zero", to_de_brujin(ty, []),
+                  to_de_brujin(_rfl(_pred(Zero)), []))
+
+    # -- pred_succ : forall n, pred (succ n) = n --------------------------------
+    ty = npi("n", Nat, _n_eq(_pred(_succ(nvar("n"))), nvar("n")))
+    b.add_theorem("pred_succ", to_de_brujin(ty, []),
+                  to_de_brujin(nlam("n", Nat, _rfl(_pred(_succ(nvar("n"))))), []))
+
+    # -- sub_zero : forall n, sub n zero = n ------------------------------------
+    ty = npi("n", Nat, _n_eq(_sub(nvar("n"), Zero), nvar("n")))
+    b.add_theorem("sub_zero", to_de_brujin(ty, []),
+                  to_de_brujin(nlam("n", Nat, _rfl(_sub(nvar("n"), Zero))), []))
+
+    # -- sub_succ : forall n m, sub n (succ m) = pred (sub n m) -----------------
+    ty = npi("n", Nat,
+             npi("m", Nat,
+                 _n_eq(_sub(nvar("n"), _succ(nvar("m"))),
+                       _pred(_sub(nvar("n"), nvar("m"))))))
+    b.add_theorem("sub_succ", to_de_brujin(ty, []),
+                  to_de_brujin(nlam("n", Nat,
+                                    nlam("m", Nat,
+                                         _rfl(_sub(nvar("n"),
+                                                   _succ(nvar("m")))))), []))
+
+    # -- succ_sub_one : forall n, sub (succ n) (succ zero) = n ------------------
+    # sub_succ then sub_zero leave pred (succ n), which is n by pred_succ.
+    ty = npi("n", Nat,
+             _n_eq(_sub(_succ(nvar("n")), _succ(Zero)), nvar("n")))
+    b.add_theorem("succ_sub_one", to_de_brujin(ty, []),
+                  to_de_brujin(nlam("n", Nat,
+                                    _rfl(_sub(_succ(nvar("n")),
+                                              _succ(Zero)))), []))
 
 
 def _prove_le(env: Environment, b: TermBuilder) -> None:

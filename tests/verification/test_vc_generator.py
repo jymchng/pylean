@@ -28,7 +28,7 @@ from pylean.verification.semantics import (
     Var,
 )
 from pylean.verification.weakest_precondition import (
-    Assign, Assert, Break, Continue, If, Return, While,
+    Assign, Assert, Break, Continue, Fail, If, Return, While,
 )
 from pylean.verification import vc_generator as vc
 from pylean.verification.vc_generator import (
@@ -246,6 +246,50 @@ def accumulate(x: int) -> int:
 def free_augassign(x: int) -> int:
     y += 1
     return x
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result >= 0)
+def accumulate_loop(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i += 1
+    return i
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 0)
+def accumulate_break(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        if i == 1:
+            break
+        i += 1
+    return i
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == n)
+def accumulate_weak_invariant(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i += 1
+    return i
+
+
+@contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result >= 0)
+def accumulate_shift(x: int) -> int:
+    y = x
+    y <<= 1
+    return y
 
 
 def with_pass(x: int) -> int:
@@ -570,9 +614,14 @@ class TestTranslateBody:
         with pytest.raises(ValueError, match="only simple single-target"):
             translate_body(tuple_assign, {"x": X})
 
-    def test_augassign_unsupported_operator(self):
-        with pytest.raises(ValueError, match="unsupported augmented assignment"):
-            translate_body(power_op, {"x": X})
+    def test_augassign_unsupported_operator_becomes_a_fail_statement(self):
+        """An operator the semantics has no rule for translates to `Fail`, not
+        to an exception and never to a statement that could be proved: wp turns
+        it into an unsupported-construct obligation the discharger marks
+        FAILED."""
+        stmts, _ = translate_body(power_op, {"x": X})
+        assert stmts == [Fail("an augmented assignment with this operator"),
+                         Return(X)]
 
     def test_augassign_non_name_target(self):
         with pytest.raises(ValueError, match="augmented assignment to a simple name"):
@@ -1115,6 +1164,59 @@ class TestVerifyProgram:
         main = report.obligations[-1]
         assert main.kind == "postcondition"
         assert main.status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+
+# ---------------------------------------------------------------------------
+# augmented assignment, end to end
+# ---------------------------------------------------------------------------
+
+
+class TestAugmentedAssignmentVerification:
+    def test_augassign_loop_accumulation_verifies(self):
+        """`i += 1` in a loop with an invariant is the accumulating shape the
+        card is about: the invariant is preserved and the postcondition is
+        discharged, so the report is VERIFIED."""
+        report = verify_program(accumulate_loop)
+        assert report.verified is True
+        assert report.partially_verified is False
+        assert [o.kind for o in report.obligations] == [
+            "loop invariant preservation", "postcondition"]
+        assert all(o.status == "VERIFIED" for o in report.obligations)
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_augassign_loop_with_a_break_outside_the_invariant_is_failed(self):
+        """The invariant `i >= 0` does not cover the `break` at `i == 1`,
+        which leaves the loop with `i == 1` while the postcondition asks for
+        0: the loop-invariant preservation obligation is FAILED (it carries
+        the break path) and the report is never VERIFIED."""
+        report = verify_program(accumulate_break)
+        assert report.verified is False
+        preserve = [o for o in report.obligations
+                    if o.kind == "loop invariant preservation"]
+        assert len(preserve) == 1
+        assert preserve[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_augassign_loop_with_a_too_weak_invariant_is_failed(self):
+        """`i >= 0` is preserved but cannot establish `result == n` at the
+        loop exit: the postcondition obligation is FAILED, so a weak
+        invariant is never reported as a proof."""
+        report = verify_program(accumulate_weak_invariant)
+        assert report.verified is False
+        post = [o for o in report.obligations if o.kind == "postcondition"]
+        assert len(post) == 1
+        assert post[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_augassign_unmodelled_operator_is_failed_not_verified(self):
+        """`y <<= 1` has no wp rule: it is an explicit unsupported-construct
+        obligation with status FAILED, so the report is not VERIFIED even
+        though the postcondition after it is discharged."""
+        report = verify_program(accumulate_shift)
+        assert report.verified is False
+        failed = [o for o in report.obligations if o.status == "FAILED"]
+        assert [o.kind for o in failed] == ["unsupported construct"]
         assert "Result:  VERIFIED" not in report.render()
 
 

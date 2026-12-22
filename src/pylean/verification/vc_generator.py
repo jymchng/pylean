@@ -135,7 +135,8 @@ def _lambda_body_expr(fn: Callable) -> pyast.expr:
     return candidates[0].body
 
 
-def translate_lambda(fn: Callable, scope: Dict[str, Sym]) -> Sym:
+def translate_lambda(fn: Callable, scope: Dict[str, Sym],
+                     unsupported: Optional[List[str]] = None) -> Sym:
     """Translate a contract lambda into a symbolic proposition.
 
     The lambda's own parameter names are bound to the verification scope:
@@ -143,6 +144,13 @@ def translate_lambda(fn: Callable, scope: Dict[str, Sym]) -> Sym:
     a trailing parameter conventionally named ``result``/``res``/``ret``
     maps to the function result ``__result__``; anything else becomes a
     fresh symbolic variable.
+
+    ``unsupported`` is the sink for constructs the translator has no rule
+    for. When it is given, such a construct is appended to it (as a message
+    naming the construct and the source expression) and the proposition is
+    ``True``, so verification continues and the caller records the entry as a
+    FAILED obligation. Without a sink there is nowhere to record it and the
+    error is raised.
     """
     import inspect as _inspect
     sig_params = list(_inspect.signature(fn).parameters)
@@ -156,7 +164,39 @@ def translate_lambda(fn: Callable, scope: Dict[str, Sym]) -> Sym:
         else:
             binding[p] = Var(p)
     body = _lambda_body_expr(fn)
-    return _translate_expr(body, binding)
+    try:
+        return _translate_expr(body, binding)
+    except _UnsupportedContract as exc:
+        if unsupported is None:
+            raise ValueError(exc.message) from None
+        unsupported.append(exc.message)
+        return BoolVal(True)
+
+
+class _UnsupportedContract(Exception):
+    """A contract expression this translator has no rule for.
+
+    It is not a bare error: the verification path turns it into an explicit
+    ``Fail`` obligation (see ``translate_lambda``) so the report names the
+    construct instead of aborting with a traceback. The message names both the
+    construct and the source expression.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+def _contract_text(node: pyast.expr) -> str:
+    """The source spelling of a contract sub-expression, for a message."""
+    try:
+        return pyast.unparse(node)
+    except Exception:  # pragma: no cover - unparse covers every parsed node
+        return type(node).__name__
+
+
+def _unsupported(what: str, node: pyast.expr) -> _UnsupportedContract:
+    return _UnsupportedContract(what + ": " + _contract_text(node))
 
 
 _OPS = {
@@ -175,10 +215,10 @@ def _translate_expr(node: pyast.expr, scope: Dict[str, Sym]) -> Sym:
             return BoolVal(node.value)
         if isinstance(node.value, int):
             return IntVal(node.value)
-        raise ValueError("unsupported constant: " + repr(node.value))
+        raise _unsupported("a constant in contract", node)
     if isinstance(node, pyast.Compare):
         if len(node.ops) != 1:
-            raise ValueError("chained comparisons are not supported")
+            raise _unsupported("a chained comparison in contract", node)
         left = _translate_expr(node.left, scope)
         right = _translate_expr(node.comparators[0], scope)
         op = node.ops[0]
@@ -194,7 +234,7 @@ def _translate_expr(node: pyast.expr, scope: Dict[str, Sym]) -> Sym:
             return Lt(right, left)
         if isinstance(op, pyast.GtE):
             return Le(right, left)
-        raise ValueError("unsupported comparison")
+        raise _unsupported("a comparison in contract", node)
     if isinstance(node, pyast.IfExp):
         return Ite(_translate_expr(node.test, scope),
                    _translate_expr(node.body, scope),
@@ -212,13 +252,13 @@ def _translate_expr(node: pyast.expr, scope: Dict[str, Sym]) -> Sym:
             return Not(inner)
         if isinstance(node.op, pyast.USub):
             return IntVal(-1) * inner
-        raise ValueError("unsupported unary operator")
+        raise _unsupported("a unary operator in contract", node)
     if isinstance(node, pyast.BinOp):
         left = _translate_expr(node.left, scope)
         right = _translate_expr(node.right, scope)
         op = _OPS.get(type(node.op))
         if op is None:
-            raise ValueError("unsupported binary operator")
+            raise _unsupported("a binary operator in contract", node)
         return _mk_binop(op, left, right)
     if isinstance(node, pyast.Call):
         fn = node.func
@@ -226,9 +266,9 @@ def _translate_expr(node: pyast.expr, scope: Dict[str, Sym]) -> Sym:
             if len(node.args) == 1 and isinstance(node.args[0], pyast.Name):
                 from pylean.verification.semantics import ListLen
                 return ListLen(node.args[0].id)
-        raise ValueError("unsupported call in contract")
-    raise ValueError("unsupported contract expression: "
-                     + type(node).__name__)
+        raise _unsupported("a call in contract", node)
+    raise _unsupported("an expression in contract: "
+                       + type(node).__name__, node)
 
 
 def _mk_binop(op: str, left: Sym, right: Sym) -> Sym:
@@ -581,12 +621,19 @@ def verify_program(f: Callable,
     scope: Dict[str, Sym] = {n: Var(n) for n in param_names}
     scope["__result__"] = Var("__result__")
 
-    requires = [translate_lambda(r, scope)
+    unsupported: List[str] = []
+    requires = [translate_lambda(r, scope, unsupported)
                 for r in getattr(f, "__pylean_requires__", [])]
     ensures = [translate_lambda(e, dict(scope,
-               __result__=Var("__result__")))
+               __result__=Var("__result__")), unsupported)
                for e in getattr(f, "__pylean_ensures__", [])]
     stmts, _scopes = translate_body(f, scope)
+    # A contract the translator has no rule for is an obligation, not an
+    # abort: one `Fail` per construct, appended so wp meets it first and the
+    # report opens with the reason. The rest of the body is still analysed,
+    # because wp's Fail rule records the obligation and continues.
+    for reason in unsupported:
+        stmts.append(Fail(reason))
 
     obligations: List[Obligation] = []
     pre = _conjoin(requires) if requires else BoolVal(True)

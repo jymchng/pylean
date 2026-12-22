@@ -443,6 +443,93 @@ def test_check_human_output_unchanged_without_json(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
+# prove --json
+# ---------------------------------------------------------------------------
+
+
+def test_build_parser_prove_json_flag():
+    """``--json`` is optional and defaults to off for prove."""
+    parser = build_parser()
+    assert parser.parse_args(["prove", "f.py"]).json is False
+    assert parser.parse_args(["prove", "f.py", "--json"]).json is True
+
+
+def test_prove_json_success(tmp_path, capsys):
+    """A proven file emits one object with statement and proof status."""
+    path = _write(tmp_path, "prove_good_json.py", GOOD_MODULE)
+    assert main(["prove", path, "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["file"] == path
+    assert payload["ok"] is True
+    assert payload["statements_checked"] == 1
+    assert payload["theorems"] == [{"name": "my_refl",
+                                    "statement": "ok",
+                                    "proof": "ok"}]
+    assert payload["error"] is None
+
+
+def test_prove_json_statement_error(tmp_path, capsys):
+    """A bad statement is reported in the object, with no proof run."""
+    path = _write(tmp_path, "prove_stmt_bad_json.py",
+                  STATEMENT_BEFORE_PROOF_MODULE)
+    assert main(["prove", path, "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    # good_one's statement elaborated before bad_statement failed; its proof
+    # never ran.
+    assert payload["statements_checked"] == 1
+    assert payload["theorems"] == [{"name": "good_one",
+                                    "statement": "ok",
+                                    "proof": "not_run"}]
+    assert payload["error"].startswith("STATEMENT ERROR:")
+    assert "not-a-type" in payload["error"]
+
+
+def test_prove_json_proof_error(tmp_path, capsys):
+    """A rejected proof is ``failed``, with the proof error as the message."""
+    path = _write(tmp_path, "prove_proof_bad_json.py", PROOF_ERROR_MODULE)
+    assert main(["prove", path, "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["statements_checked"] == 1
+    assert payload["theorems"] == [{"name": "unfinished",
+                                    "statement": "ok",
+                                    "proof": "failed"}]
+    assert payload["error"].startswith("PROOF ERROR (unfinished):")
+    assert "1 goal(s) remain" in payload["error"]
+
+
+def test_prove_json_does_not_change_exit_code(tmp_path, capsys):
+    """--json leaves the exit status exactly as the human mode has it."""
+    good = _write(tmp_path, "prove_exit_good.py", GOOD_MODULE)
+    bad = _write(tmp_path, "prove_exit_bad.py", PROOF_ERROR_MODULE)
+    assert main(["prove", good]) == 0
+    capsys.readouterr()
+    assert main(["prove", good, "--json"]) == 0
+    capsys.readouterr()
+    assert main(["prove", bad]) == 1
+    capsys.readouterr()
+    assert main(["prove", bad, "--json"]) == 1
+
+
+def test_prove_human_output_unchanged_without_json(tmp_path, capsys):
+    """Without --json the output is exactly the original human text."""
+    path = _write(tmp_path, "prove_human.py", GOOD_MODULE)
+    assert main(["prove", path]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ("checked 1 statement(s)\n"
+                            "proved 1 theorem(s):\n"
+                            "  my_refl\n")
+    assert captured.err == ""
+
+
+# ---------------------------------------------------------------------------
 # inspect / inspect-axioms
 # ---------------------------------------------------------------------------
 

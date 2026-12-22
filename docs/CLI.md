@@ -120,6 +120,67 @@ PROOF ERROR (unfinished):
 proof of unfinished is incomplete: 1 goal(s) remain
 ```
 
+### `pylean prove FILE --json`
+
+With `--json` the command prints one JSON object on standard output
+instead of the human text, in the same format as `check --json`. The exit
+status is unchanged: 0 when every statement and proof is accepted, 1 on a
+statement, loading or proof error.
+
+```json
+{
+  "file": "thms.py",
+  "ok": true,
+  "statements_checked": 1,
+  "theorems": [
+    {
+      "name": "my_refl",
+      "statement": "ok",
+      "proof": "ok"
+    }
+  ],
+  "error": null
+}
+```
+
+The fields are:
+
+| Field | Meaning |
+| --- | --- |
+| `file` | The path that was proved, as given on the command line |
+| `ok` | `true` when the run succeeded (exit status 0), `false` otherwise |
+| `statements_checked` | Number of `@theorem` statements elaborated before proofs ran |
+| `theorems` | One `{name, statement, proof}` object per theorem/proof pair, in declaration order |
+| `error` | The error message when `ok` is `false`, otherwise `null` |
+
+`statement` is `ok` for a statement that elaborated and type-checked, and
+the entries only ever name such statements: a statement error stops the
+file before the failing statement is registered, so it is reported in
+`error` alone, exactly as `check --json` reports a kernel error. `proof`
+is `ok` for an accepted proof, `failed` for the rejected one, and
+`not_run` for every proof after it - proofs run in declaration order and
+the command stops at the first failure - or for all of them when a
+statement error stopped the file first.
+
+The human-readable message is carried in `error` and nothing is written
+to standard error:
+
+```json
+{
+  "file": "thms.py",
+  "ok": false,
+  "statements_checked": 1,
+  "theorems": [
+    {
+      "name": "unfinished",
+      "statement": "ok",
+      "proof": "failed"
+    }
+  ],
+  "error": "PROOF ERROR (unfinished):\nproof of unfinished is incomplete: 1 goal(s) remain"
+}
+```
+
 ## `pylean interactive [FILE]`
 
 Starts a REPL session (`pylean.interactive.repl.InteractiveSession`). With

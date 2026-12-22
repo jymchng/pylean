@@ -6,7 +6,7 @@ the help text.
 
 ```
 usage: pylean [-h]
-              {check,prove,interactive,inspect,inspect-axioms,search,normalize,verify-program,report,version} ...
+              {check,prove,interactive,inspect,inspect-axioms,search,normalize,verify-program,report,version,certificate-verify} ...
 ```
 
 All examples below are real output from PyLean 0.9.0. Commands that reach
@@ -436,6 +436,76 @@ pylean report increment.py --json
 Without `--json` it prints the same human-readable report as
 `verify-program`.
 
+## `pylean certificate-verify FILE [--json]`
+
+Re-validates a serialised proof certificate with the kernel. `FILE` is a
+JSON document in the shape `ProofCertificate.to_dict()` produces
+(`pylean.kernel.certificates`), for example:
+
+```json
+{
+  "name": "my_refl",
+  "statement": "(n : Nat) -> ({Eq 1} Nat n n)",
+  "proof_term": "(fun (n : Nat) => ({Eq.refl 1} Nat n))",
+  "axioms": [],
+  "kernel_version": "pylean-kernel-1",
+  "dependencies": ["Eq", "Eq.refl", "Nat"]
+}
+```
+
+`name`, `statement` and `proof_term` are required; `axioms` defaults to
+`[]`, `kernel_version` to the running kernel's version, and
+`dependencies` is not needed for re-validation. The statement and proof
+term are read back from their textual rendering, then
+`check_certificate` independently:
+
+1. rejects a document from a different kernel version;
+2. type-checks the proof term against the recorded statement;
+3. recomputes the axiom footprint and compares it with the recorded one.
+
+```bash
+pylean certificate-verify certificate.json
+```
+
+```
+certificate: my_refl
+  kernel version: pylean-kernel-1
+  axioms: none
+  result: VERIFIED
+```
+
+A tampered certificate -- a changed proof term, a changed axiom
+footprint, or a changed kernel version -- is rejected with exit status 1
+and the reason:
+
+```
+certificate: my_refl
+  kernel version: pylean-kernel-1
+  axioms: phantom_axiom
+  result: REJECTED: axiom footprint mismatch: recorded ['phantom_axiom'], computed []
+```
+
+A missing file, invalid JSON, or a document without the required fields
+prints `CERTIFICATE ERROR: ...` on standard error and exits 1: a
+certificate is never partially accepted. Exit status is 0 only when the
+certificate is independently verified.
+
+With `--json` the result is one object instead of the text:
+
+```json
+{
+  "file": "certificate.json",
+  "ok": true,
+  "name": "my_refl",
+  "axioms": [],
+  "kernel_version": "pylean-kernel-1",
+  "error": null
+}
+```
+
+`axioms` is the footprint recorded in the document; `error` carries the
+rejection reason (or the read/parse error) when `ok` is `false`.
+
 ## `pylean version`
 
 ```bash
@@ -451,5 +521,5 @@ PyLean 0.9.0
 | Code | Meaning |
 | --- | --- |
 | 0 | Success (checked, verified, or informational output) |
-| 1 | Kernel error, loading error, failed verification, unknown declaration, or any checked file failing |
+| 1 | Kernel error, loading error, failed verification, unknown declaration, any checked file failing, or a rejected certificate |
 | 2 | argparse usage error (unknown command or missing argument) |

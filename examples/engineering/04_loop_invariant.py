@@ -54,7 +54,8 @@ print()
 # the obligations that were generated, by kind:
 print("obligation kinds:", [o.kind for o in report.obligations])
 assert [o.kind for o in report.obligations] == [
-    "loop invariant preservation", "termination variant", "postcondition"]
+    "loop invariant preservation (line 9)", "termination variant (line 9)",
+    "postcondition"]
 assert not report.verified
 
 try:

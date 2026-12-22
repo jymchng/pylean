@@ -341,7 +341,8 @@ class _BodyTranslator:
             body = self.translate_list(s.body, scope)
             inv = self._while_invariant(s, scope)
             variant = self._while_variant(s, scope)
-            return [While(cond, body, inv, variant)], scope
+            return [While(cond, body, inv, variant,
+                          "line %d" % s.lineno)], scope
         if isinstance(s, pyast.For):
             return self.translate_for(s, scope), scope
         if isinstance(s, (pyast.Import, pyast.ImportFrom, pyast.Pass)):
@@ -407,7 +408,8 @@ class _BodyTranslator:
                               Add(Var(counter.name), IntVal(1)))]
         inv = self._while_invariant(s, inner)
         return [Assign(counter.name, start),
-                While(Lt(Var(counter.name), stop), body, inv)]
+                While(Lt(Var(counter.name), stop), body, inv,
+                      label="line %d" % s.lineno)]
 
     def _inject_increment(self, stmts: List, counter: str) -> List:
         """Rewrite every `continue` that belongs to this loop into

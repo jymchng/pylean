@@ -2,7 +2,9 @@
 
 Commands::
 
-    pylean check file.py [--json] elaborate and check all theorems in a file
+    pylean check file.py [file.py ...] [--json]
+                                 elaborate and check theorems in files or
+                                 directories
     pylean prove file.py [--json] check statements, then theorem/proof pairs
     pylean interactive [file.py]  start an interactive proof session
     pylean inspect NAME           show a declaration and its dependencies
@@ -74,6 +76,28 @@ def _emit_json(payload: dict) -> None:
     print(json.dumps(payload, indent=2))
 
 
+def _expand_check_paths(paths: List[str]) -> List[str]:
+    """Expand each path: a directory becomes its sorted, recursive ``*.py``.
+
+    A path that is not a directory is kept as given, so a missing file is
+    reported by the loader (a clear error) rather than silently dropped.
+    """
+    import os
+    expanded: List[str] = []
+    for path in paths:
+        if not os.path.isdir(path):
+            expanded.append(path)
+            continue
+        found = sorted(
+            os.path.join(dirpath, name)
+            for dirpath, _dirnames, filenames in os.walk(path)
+            for name in filenames if name.endswith(".py"))
+        if not found:
+            raise ValueError("no .py files under " + path)
+        expanded.extend(found)
+    return expanded
+
+
 def _prove_entries(jobs, failed_at: Optional[int] = None,
                    proofs_run: bool = True) -> List[dict]:
     """Per-theorem statement/proof status for the deferred proof jobs.
@@ -108,39 +132,63 @@ def _prove_json_payload(path: str, ok: bool, statements_checked: int,
     }
 
 
-def cmd_check(args) -> int:
+def _check_one(path: str, as_json: bool, show_path: bool) -> int:
+    """Check one module; return 0 on success and 1 on any failure."""
     from pylean.api import reset_environment
-    as_json = getattr(args, "json", False)
+    if show_path and not as_json:
+        print("== " + path)
+    prefix = (path + ": ") if show_path and not as_json else ""
     env = reset_environment()
     before = set(env.decl_names())
     try:
-        decls = _load_user_module(env, args.file)
+        decls = _load_user_module(env, path)
     except KernelError as e:
         if as_json:
             _emit_json(_check_json_payload(
-                args.file, False, _rejected_theorems(
+                path, False, _rejected_theorems(
                     sorted(set(env.decl_names()) - before)),
                 "KERNEL ERROR:\n" + e.render()))
         else:
-            print("KERNEL ERROR:\n" + e.render(), file=sys.stderr)
+            print(prefix + "KERNEL ERROR:\n" + e.render(), file=sys.stderr)
         return 1
     except Exception as e:
         if as_json:
             _emit_json(_check_json_payload(
-                args.file, False, _rejected_theorems(
+                path, False, _rejected_theorems(
                     sorted(set(env.decl_names()) - before)),
                 "ERROR: " + str(e)))
         else:
-            print("ERROR: " + str(e), file=sys.stderr)
+            print(prefix + "ERROR: " + str(e), file=sys.stderr)
         return 1
     if as_json:
         _emit_json(_check_json_payload(
-            args.file, True, _declared_theorems(decls)))
+            path, True, _declared_theorems(decls)))
     else:
         print("checked %d declaration(s):" % len(decls))
         for d in decls:
             print("  " + d)
     return 0
+
+
+def cmd_check(args) -> int:
+    """Check one or more files, or every ``*.py`` under a directory.
+
+    Every path is checked even after one fails, so the output covers the
+    whole invocation; the exit status is 1 when any of them failed.  With
+    ``--json`` each file prints its own JSON document (see docs/CLI.md).
+    """
+    as_json = getattr(args, "json", False)
+    try:
+        paths = _expand_check_paths(args.files)
+    except ValueError as e:
+        print("ERROR: " + str(e), file=sys.stderr)
+        return 1
+    show_path = len(paths) > 1
+    failed = False
+    for path in paths:
+        if _check_one(path, as_json, show_path) != 0:
+            failed = True
+    return 1 if failed else 0
 
 
 def cmd_prove(args) -> int:
@@ -426,9 +474,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     p = sub.add_parser("check", help="check a file of theorems")
-    p.add_argument("file")
+    p.add_argument("files", nargs="+", metavar="FILE",
+                   help="files, or directories to search recursively")
     p.add_argument("--json", action="store_true",
-                   help="print a machine-readable result")
+                   help="print a machine-readable result per file")
     p.set_defaults(fn=cmd_check)
 
     p = sub.add_parser("prove", help="check statements then proofs in a file")

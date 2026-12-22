@@ -79,9 +79,9 @@ class TestDefaultDischarger:
         # Or(True, p) has no simplification rule, so it stays FAILED
         assert default_discharger(Or(BoolVal(True), Var("p")))[0] == "FAILED"
 
-    def test_inequalities_are_never_trivially_valid(self):
-        """Even tautological inequalities (x <= x) are not discharged."""
-        assert default_discharger(Le(X, X))[0] == "FAILED"
+    def test_tautological_inequalities(self):
+        """x <= x is a linear identity; x < x is not."""
+        assert default_discharger(Le(X, X))[0] == "VERIFIED"
         assert default_discharger(Lt(X, X))[0] == "FAILED"
 
     def test_bare_goal_expressions_fail(self):
@@ -115,8 +115,8 @@ class TestIsTriviallyValid:
         assert _is_trivially_valid(BoolVal(True),
                                    Eq(Var("x") + IntVal(1), X)) is False
 
-    def test_inequalities_always_false(self):
-        assert _is_trivially_valid(BoolVal(True), Le(X, X)) is False
+    def test_inequalities_follow_from_the_premise(self):
+        assert _is_trivially_valid(BoolVal(True), Le(X, X)) is True
         assert _is_trivially_valid(BoolVal(True), Lt(X, X)) is False
         assert _is_trivially_valid(BoolVal(True), Le(X, Y)) is False
 

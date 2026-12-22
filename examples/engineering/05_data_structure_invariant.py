@@ -10,14 +10,15 @@ What it demonstrates
   a non-negative integer, and the operations change it by exactly one.
   Their postconditions are identities after substitution, so they verify.
 * ``bounded_fill`` shows the loop-side story: the capacity invariant is
-  written as loop comments and the obligations are generated, but the
-  built-in discharger cannot prove the inequalities -- they are reported
-  FAILED rather than assumed.
+  written as loop comments and the obligations are generated.  The
+  discharger follows the linear consequences of the path condition, so
+  the preservation, termination and postcondition obligations are all
+  VERIFIED rather than assumed.
 
 Expected outcome
 ----------------
-push/pop/size report ``Result:  VERIFIED``; the loop report lists FAILED
-obligations; exits 0.
+push/pop/size and the bounded_fill loop report ``Result:  VERIFIED``;
+exits 0.
 """
 
 from pylean.verification import (contract, ensures, invariant, requires,
@@ -76,4 +77,4 @@ print("push invariants recorded:", len(push.__pylean_invariant__))
 loop_report = verify_program(bounded_fill)
 print(loop_report.render())
 print()
-assert not loop_report.verified
+assert loop_report.verified

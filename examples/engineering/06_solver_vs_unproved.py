@@ -20,14 +20,15 @@ the optional solver packages is installed, ``try_all`` returns None for each
 and the discharger falls back to the default, FAILED.
 
 The two formulas:
-* ``keep_nonneg``: ``x >= 0 -> x <= x`` -- true, but not an identity shape
-  the default discharger recognises;
+* ``keep_nonneg``: ``x >= 0 -> x * x >= 0`` -- true, but nonlinear, which the
+  default discharger does not decide;
 * ``wrong``: ``True -> x == 42`` -- false, and no solver can prove it.
 
 Expected outcome
 ----------------
 keep_nonneg: FAILED by default, UNVERIFIED (solver) with the solver
-discharger (never VERIFIED).  wrong: FAILED either way.  Exits 0.
+discharger when a backend is installed (never VERIFIED).  wrong: FAILED
+either way.  Exits 0.
 """
 
 from pylean.solvers import available_backends, try_all
@@ -40,7 +41,7 @@ from pylean.verification.semantics import (Add, And, BoolVal, Eq, Implies,
 
 @contract
 @requires(lambda x: x >= 0)
-@ensures(lambda x, result: result >= x)
+@ensures(lambda x, result: result * result >= 0)
 def keep_nonneg(x: int) -> int:
     return x
 

@@ -44,6 +44,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "examples: runs every file under examples/ through examples/run_examples.py (deselect with -m 'not examples')",
+]
 
 [tool.coverage.run]
 source = ["pylean"]

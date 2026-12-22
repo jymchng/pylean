@@ -194,6 +194,28 @@ def break_violates_postcondition(n: int) -> int:
     return n
 
 
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result >= 0)
+def sum_range(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for i in range(n):
+        total += i
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == n)
+def sum_range_bad(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for i in range(n):
+        total += i
+    return total
+
+
 def loop_with_break_and_continue(n: int) -> int:
     # invariant: n >= 0
     while n > 0:
@@ -252,11 +274,51 @@ def tuple_assign(x: int) -> int:
     return a
 
 
-def for_loopy(n: int) -> int:
-    acc = 0
+def for_range_plain(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for i in range(1, n):
+        total += i
+    return total
+
+
+def for_range_default_start(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
     for i in range(n):
-        acc += i
-    return acc
+        total += i
+    return total
+
+
+def for_range_stepped(n: int) -> int:
+    total = 0
+    for i in range(0, n, 2):
+        total += i
+    return total
+
+
+def for_over_sequence(xs: int) -> int:
+    total = 0
+    for x in xs:
+        total += x
+    return total
+
+
+def for_range_without_invariant(n: int) -> int:
+    total = 0
+    for i in range(n):
+        total += i
+    return total
+
+
+def for_range_continue(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for i in range(n):
+        if i % 2 == 0:
+            continue
+        total += i
+    return total
 
 
 def documented(x: int) -> int:
@@ -516,9 +578,53 @@ class TestTranslateBody:
         with pytest.raises(ValueError, match="augmented assignment to a simple name"):
             translate_body(index_augassign, {"xs": Var("xs")})
 
-    def test_for_statement_rejected(self):
-        with pytest.raises(ValueError, match="unsupported statement: For"):
-            translate_body(for_loopy, {"n": Var("n")})
+    def test_for_range_becomes_a_guarded_counter_loop(self):
+        """`for i in range(1, n)` is a counter assignment and a `while` whose
+        body is the user's body followed by the counter's increment."""
+        stmts, _ = translate_body(for_range_plain, {"n": Var("n")})
+        assert stmts == [
+            Assign("total!1", IntVal(0)),
+            Assign("for_i!2", IntVal(1)),
+            While(
+                Lt(Var("for_i!2"), Var("n")),
+                [Assign("total!3", S.Add(Var("total!1"), Var("for_i!2"))),
+                 Assign("for_i!2", S.Add(Var("for_i!2"), IntVal(1)))],
+                Le(IntVal(0), Var("total!1"))),
+            Return(Var("total!1")),
+        ]
+
+    def test_for_range_one_argument_starts_at_zero(self):
+        stmts, _ = translate_body(for_range_default_start, {"n": Var("n")})
+        assert stmts[1] == Assign("for_i!2", IntVal(0))
+        assert stmts[2].cond == Lt(Var("for_i!2"), Var("n"))
+
+    def test_for_range_with_step_rejected(self):
+        with pytest.raises(ValueError, match="`range` with a step is not supported"):
+            translate_body(for_range_stepped, {"n": Var("n")})
+
+    def test_for_over_non_range_rejected(self):
+        with pytest.raises(ValueError, match="only `for .. in range"):
+            translate_body(for_over_sequence, {"xs": Var("xs")})
+
+    def test_for_range_without_invariant_rejected(self):
+        with pytest.raises(ValueError, match="while loops require an explicit invariant"):
+            translate_body(for_range_without_invariant, {"n": Var("n")})
+
+    def test_for_range_continue_advances_the_counter(self):
+        """`continue` in a `for` must still advance the counter, or the
+        desugared `while` would spin: the increment is injected before it."""
+        stmts, _ = translate_body(for_range_continue, {"n": Var("n")})
+        loop = stmts[2]
+        assert isinstance(loop, While)
+        branch = loop.body[0]
+        assert isinstance(branch, If)
+        assert branch.then == [
+            Assign("for_i!2", S.Add(Var("for_i!2"), IntVal(1))),
+            Continue(),
+        ]
+        # and the ordinary path still increments at the end of the body
+        assert loop.body[-1] == Assign(
+            "for_i!2", S.Add(Var("for_i!2"), IntVal(1)))
 
     def test_docstring_statement_rejected(self):
         with pytest.raises(ValueError, match="unsupported statement: Expr"):
@@ -984,6 +1090,32 @@ class TestVerifyProgram:
         assert preserve.kind == "loop invariant preservation"
         assert preserve.status == "FAILED"
         assert "Result:  FAILED (obligations remain unresolved)" in report.render()
+
+    def test_for_range_sum_with_invariant_verifies(self):
+        """A `for` over `range` is a guarded loop with an invariant: the
+        preservation and postcondition obligations are generated and
+        discharged, so the report is VERIFIED."""
+        report = verify_program(sum_range)
+        assert report.verified is True
+        assert report.partially_verified is False
+        kinds = [o.kind for o in report.obligations]
+        assert "loop invariant preservation" in kinds
+        assert kinds[-1] == "postcondition"
+        assert all(o.status == "VERIFIED" for o in report.obligations)
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_for_range_with_a_failing_postcondition_is_failed(self):
+        """The postcondition claims the sum of 0..n-1 equals n: no invariant
+        implies it, so the obligation is FAILED and never VERIFIED."""
+        report = verify_program(sum_range_bad)
+        assert report.verified is False
+        # The preservation obligation is discharged; only the postcondition
+        # remains, which is why the report is partially (not fully) verified.
+        assert report.partially_verified is True
+        main = report.obligations[-1]
+        assert main.kind == "postcondition"
+        assert main.status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
 
 
 # ---------------------------------------------------------------------------

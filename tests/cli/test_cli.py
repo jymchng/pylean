@@ -443,6 +443,126 @@ def test_check_human_output_unchanged_without_json(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
+# check over several files and directories
+# ---------------------------------------------------------------------------
+
+
+def _json_documents(text):
+    """Split concatenated JSON documents (``--json`` prints one per file)."""
+    decoder = json.JSONDecoder()
+    docs = []
+    i = 0
+    while i < len(text):
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i >= len(text):
+            break
+        doc, end = decoder.raw_decode(text, i)
+        docs.append(doc)
+        i = end
+    return docs
+
+
+def test_check_accepts_several_files(tmp_path, capsys):
+    """``check a.py b.py`` checks both, in the order given."""
+    a = _write(tmp_path, "multi_a.py", GOOD_MODULE)
+    b = _write(tmp_path, "multi_b.py", NO_DECL_MODULE)
+    assert main(["check", a, b]) == 0
+    out = capsys.readouterr().out
+    assert out.count("== ") == 2
+    assert out.index("== " + a) < out.index("== " + b)
+    assert "checked 1 declaration(s):" in out
+    assert "checked 0 declaration(s):" in out
+
+
+def test_check_multiple_files_fails_when_any_fails(tmp_path, capsys):
+    """A failure in one file makes the run exit 1, after checking the rest."""
+    good = _write(tmp_path, "multi_good.py", GOOD_MODULE)
+    bad = _write(tmp_path, "multi_bad.py", KERNEL_ERROR_MODULE)
+    assert main(["check", good, bad]) == 1
+    captured = capsys.readouterr()
+    # Both were attempted; the good one still reported its declaration.
+    assert captured.out.count("== ") == 2
+    assert "  my_refl" in captured.out
+    # The error is attributed to the file that produced it.
+    assert captured.err.startswith(bad + ": KERNEL ERROR:")
+
+
+def test_check_a_failure_does_not_stop_the_remaining_files(tmp_path, capsys):
+    """Order does not matter: a bad first file still checks the second."""
+    bad = _write(tmp_path, "first_bad.py", KERNEL_ERROR_MODULE)
+    good = _write(tmp_path, "second_good.py", GOOD_MODULE)
+    assert main(["check", bad, good]) == 1
+    out = capsys.readouterr().out
+    assert "== " + good in out
+    assert "  my_refl" in out
+
+
+def test_check_directory_is_recursive_and_sorted(tmp_path, capsys):
+    """A directory is expanded to every ``*.py`` below it, in sorted order."""
+    pkg = tmp_path / "pkg"
+    (pkg / "sub").mkdir(parents=True)
+    a = pkg / "a.py"
+    b = pkg / "b.py"
+    c = pkg / "sub" / "c.py"
+    a.write_text(GOOD_MODULE, encoding="utf-8")
+    b.write_text(NO_DECL_MODULE, encoding="utf-8")
+    c.write_text(NO_DECL_MODULE, encoding="utf-8")
+    (pkg / "notes.txt").write_text("not python", encoding="utf-8")
+    assert main(["check", str(pkg)]) == 0
+    out = capsys.readouterr().out
+    positions = [out.index(str(p)) for p in (a, b, c)]
+    assert positions == sorted(positions)
+    assert out.count("checked ") == 3
+    assert "notes.txt" not in out
+
+
+def test_check_directory_mixed_pass_fail(tmp_path, capsys):
+    """One bad module under a directory fails the whole run, exit 1."""
+    pkg = tmp_path / "mixed"
+    pkg.mkdir()
+    (pkg / "good.py").write_text(GOOD_MODULE, encoding="utf-8")
+    (pkg / "bad.py").write_text(KERNEL_ERROR_MODULE, encoding="utf-8")
+    assert main(["check", str(pkg)]) == 1
+    captured = capsys.readouterr()
+    assert "  my_refl" in captured.out
+    assert "KERNEL ERROR:" in captured.err
+
+
+def test_check_empty_directory_is_an_error(tmp_path, capsys):
+    """A directory with no Python files checked nothing; say so, exit 1."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main(["check", str(empty)]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("ERROR: no .py files under ")
+
+
+def test_check_json_multiple_files_emits_one_document_each(tmp_path, capsys):
+    """--json keeps its per-file document; several files concatenate them."""
+    good = _write(tmp_path, "json_good.py", GOOD_MODULE)
+    bad = _write(tmp_path, "json_bad.py", KERNEL_ERROR_MODULE)
+    assert main(["check", good, bad, "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    docs = _json_documents(captured.out)
+    assert [d["file"] for d in docs] == [good, bad]
+    assert [d["ok"] for d in docs] == [True, False]
+    assert docs[0]["theorems"] == [{"name": "my_refl", "status": "ok"}]
+    assert docs[1]["error"].startswith("KERNEL ERROR:")
+
+
+def test_check_json_missing_path_is_a_document(tmp_path, capsys):
+    """A missing path under --json stays a failure document, no traceback."""
+    missing = str(tmp_path / "nope.py")
+    assert main(["check", missing, "--json"]) == 1
+    docs = _json_documents(capsys.readouterr().out)
+    assert len(docs) == 1
+    assert docs[0]["ok"] is False
+    assert "No such file" in docs[0]["error"]
+
+
+# ---------------------------------------------------------------------------
 # inspect / inspect-axioms
 # ---------------------------------------------------------------------------
 

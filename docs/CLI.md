@@ -13,9 +13,9 @@ All examples below are real output from PyLean 0.9.0. Commands that reach
 the standard library start from the default environment built by
 `pylean.stdlib.build_stdlib()`.
 
-## `pylean check FILE`
+## `pylean check FILE [FILE ...]`
 
-Loads a Python module through the module system, elaborates every
+Loads each Python module through the module system, elaborates every
 `@theorem`, runs every `@prove`, and prints the declarations that were
 added to the environment.
 
@@ -36,11 +36,44 @@ KERNEL ERROR (type): type mismatch
   ...
 ```
 
-### `pylean check FILE --json`
+Several paths may be given. Each file is checked with a fresh standard
+library, every file is attempted even after one fails, and the exit
+status is 1 when any of them failed:
 
-With `--json` the command prints one JSON object on standard output
-instead of the human text. The exit status is unchanged: 0 when every
-declaration checks, 1 on a kernel, loading or proof error.
+```bash
+pylean check good.py bad.py
+```
+
+```
+== good.py
+checked 1 declaration(s):
+  my_refl
+== bad.py
+```
+
+```
+bad.py: KERNEL ERROR:
+KERNEL ERROR (type): type mismatch
+  ...
+```
+
+A directory argument is expanded to every `*.py` file below it,
+recursively and in sorted order (non-Python files are ignored):
+
+```bash
+pylean check src/mypkg
+```
+
+A path that does not exist is reported as `ERROR: ...` on standard
+error, never as a traceback, and a directory holding no Python file is
+`ERROR: no .py files under DIR`; both exit 1.
+
+### `pylean check FILE [FILE ...] --json`
+
+With `--json` the command prints one JSON object per file on standard
+output instead of the human text, in the order the files were checked.
+The exit status is unchanged: 0 when every file checks, 1 when any does
+not.
 
 ```json
 {
@@ -57,12 +90,29 @@ declaration checks, 1 on a kernel, loading or proof error.
 }
 ```
 
-The fields are:
+With several files the documents are printed one after another (each
+pretty-printed, so they are not one JSON value). A reader should decode
+them in sequence rather than parse the whole output at once, for example
+with `json.JSONDecoder().raw_decode`:
+
+```python
+text = subprocess.run(argv, capture_output=True, text=True).stdout
+decoder, docs, i = json.JSONDecoder(), [], 0
+while i < len(text):
+    while i < len(text) and text[i].isspace():
+        i += 1
+    if i >= len(text):
+        break
+    doc, i = decoder.raw_decode(text, i)
+    docs.append(doc)
+```
+
+The fields of each document are:
 
 | Field | Meaning |
 | --- | --- |
 | `file` | The path that was checked, as given on the command line |
-| `ok` | `true` when the run succeeded (exit status 0), `false` otherwise |
+| `ok` | `true` when that file succeeded, `false` otherwise |
 | `theorems_checked` | Number of declarations admitted to the environment |
 | `theorems` | One `{name, status}` object per declaration; `status` is `ok` for a checked declaration or `failed` for a statement whose proof was rejected |
 | `error` | The error message when `ok` is `false`, otherwise `null` |
@@ -286,5 +336,5 @@ PyLean 0.9.0
 | Code | Meaning |
 | --- | --- |
 | 0 | Success (checked, verified, or informational output) |
-| 1 | Kernel error, loading error, failed verification, or unknown declaration |
+| 1 | Kernel error, loading error, failed verification, unknown declaration, or any checked file failing |
 | 2 | argparse usage error (unknown command or missing argument) |

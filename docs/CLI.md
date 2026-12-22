@@ -13,6 +13,11 @@ All examples below are real output from PyLean 0.9.0. Commands that reach
 the standard library start from the default environment built by
 `pylean.stdlib.build_stdlib()`.
 
+The fenced `python` blocks are executed by `tests/test_doc_examples.py`, and
+the `bash` blocks are checked for the `pylean` subcommands they name. A block
+that is a fragment rather than a runnable program is marked by writing
+`notest` on its fence line (` ```python notest `), and the test skips it.
+
 ## `pylean check FILE [FILE ...]`
 
 Loads each Python module through the module system, elaborates every
@@ -110,7 +115,7 @@ pretty-printed, so they are not one JSON value). A reader should decode
 them in sequence rather than parse the whole output at once, for example
 with `json.JSONDecoder().raw_decode`:
 
-```python
+```python notest
 text = subprocess.run(argv, capture_output=True, text=True).stdout
 decoder, docs, i = json.JSONDecoder(), [], 0
 while i < len(text):

@@ -27,7 +27,9 @@ from pylean.verification.semantics import (
     Not,
     Var,
 )
-from pylean.verification.weakest_precondition import Assign, Assert, Return, While
+from pylean.verification.weakest_precondition import (
+    Assign, Assert, Break, Continue, If, Return, While,
+)
 from pylean.verification import vc_generator as vc
 from pylean.verification.vc_generator import (
     Obligation,
@@ -153,6 +155,52 @@ def assert_in_branch(x: int) -> int:
 @contract
 @invariant(lambda n: n >= 0)
 def counted(n: int) -> int:
+    return n
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda n, result: result == n)
+def early_break(n: int) -> int:
+    # invariant: n == n
+    while n > 0:
+        if n == 1:
+            break
+        n = n - 1
+    return n
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda n, result: result == n)
+def loop_continue(n: int) -> int:
+    # invariant: n == n
+    while n > 0:
+        if n == 1:
+            continue
+        n = n - 1
+    return n
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda n, result: result == 0)
+def break_violates_postcondition(n: int) -> int:
+    # invariant: n >= 0
+    while n > 0:
+        if n == 1:
+            break
+        n = n - 1
+    return n
+
+
+def loop_with_break_and_continue(n: int) -> int:
+    # invariant: n >= 0
+    while n > 0:
+        if n == 1:
+            break
+        n = n - 1
+        continue
     return n
 
 
@@ -550,6 +598,20 @@ def sign(x: int) -> int:
         with pytest.raises(ValueError, match="while loops require an explicit invariant comment"):
             ctx.translate_stmt(node, {"n": Var("n")})
 
+    def test_break_and_continue_translate_as_statements(self):
+        """`break` and `continue` become the Break/Continue statements, and
+        keep their place in the loop body (including the dead code after a
+        continue, which wp is what discards)."""
+        stmts, _ = translate_body(loop_with_break_and_continue,
+                                  {"n": Var("n")})
+        loop = stmts[0]
+        assert isinstance(loop, While)
+        branch = loop.body[0]
+        assert isinstance(branch, If)
+        assert branch.then == [Break()]
+        assert branch.orelse == []
+        assert loop.body[-1] == Continue()
+
     def test_while_with_one_statement_body_requires_invariant(self):
         """A loop without an invariant comment is rejected (the generator
         never assumes loop properties)."""
@@ -892,6 +954,36 @@ class TestVerifyProgram:
         # the recovered invariant is the commented one, not a default
         for o in report.obligations:
             assert o.status in ("VERIFIED", "UNVERIFIED (solver)", "FAILED")
+
+    def test_while_with_early_break_verifies(self):
+        """The break path has to establish the postcondition; here both it
+        and the ordinary exit do, so the report is VERIFIED."""
+        report = verify_program(early_break)
+        assert report.verified is True
+        assert report.partially_verified is False
+        assert [o.kind for o in report.obligations] == [
+            "loop invariant preservation", "postcondition"]
+        assert all(o.status == "VERIFIED" for o in report.obligations)
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_while_with_continue_verifies(self):
+        """continue re-establishes the invariant instead of falling
+        through, so the loop body's preservation is discharged."""
+        report = verify_program(loop_continue)
+        assert report.verified is True
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_break_path_that_violates_the_postcondition_is_failed(self):
+        """The break leaves the loop with n == 1 while the postcondition
+        asks for 0: the preservation obligation carries that break path and
+        is FAILED, so the report is never VERIFIED."""
+        report = verify_program(break_violates_postcondition)
+        assert report.verified is False
+        assert report.partially_verified is False
+        preserve = report.obligations[0]
+        assert preserve.kind == "loop invariant preservation"
+        assert preserve.status == "FAILED"
+        assert "Result:  FAILED (obligations remain unresolved)" in report.render()
 
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,8 @@ from pylean.verification.weakest_precondition import (
     Assert,
     Assign,
     AugAssign,
+    Break,
+    Continue,
     Fail,
     If,
     Return,
@@ -223,6 +225,84 @@ class TestWpWhile:
         through (used by the '+' branch of AugAssign)."""
         assert Add_of(Var("x"), IntVal(1)) == Add(Var("x"), IntVal(1))
         assert Add_of(42, Var("x")) == 42
+
+
+# ---------------------------------------------------------------------------
+# wp for break and continue
+# ---------------------------------------------------------------------------
+
+class TestWpBreakContinue:
+    def test_break_hands_the_loop_postcondition_to_the_preservation(self):
+        """A break exits the loop, so the state there must satisfy Q; the
+        loop's own wp keeps the ordinary exit  I and (not cond -> Q)."""
+        loop = While(Var("b"), [Break()], invariant=Var("I"))
+        result, obligations = wp([loop], Q)
+        assert obligations == [
+            ("loop invariant preservation", Implies(And(Var("I"), Var("b")), Q))]
+        assert result == And(Var("I"), Implies(Not(Var("b")), Q))
+
+    def test_continue_re_establishes_the_invariant(self):
+        """A continue skips to the next iteration, which starts from I, so
+        the rest of the body must not be required to establish anything."""
+        loop = While(Var("b"), [Continue()], invariant=Var("I"))
+        _, obligations = wp([loop], Q)
+        assert obligations == [
+            ("loop invariant preservation",
+             Implies(And(Var("I"), Var("b")), Var("I")))]
+
+    def test_statements_after_break_are_unreachable(self):
+        """The assignment after the break is dead code: its wp is discarded,
+        which is visible because it would turn I into a false obligation."""
+        loop = While(Var("b"),
+                     [Break(), Assign("x", IntVal(1))],
+                     invariant=Eq(Var("x"), IntVal(0)))
+        _, obligations = wp([loop], Q)
+        assert obligations[0][1] == Implies(
+            And(Eq(Var("x"), IntVal(0)), Var("b")), Q)
+
+    def test_statements_after_continue_are_unreachable(self):
+        """Same for continue: without the rule the assignment would make the
+        preservation obligation  .. -> (1 == 0)."""
+        loop = While(Var("b"),
+                     [Continue(), Assign("x", IntVal(1))],
+                     invariant=Eq(Var("x"), IntVal(0)))
+        _, obligations = wp([loop], Q)
+        assert obligations[0][1] == Implies(
+            And(Eq(Var("x"), IntVal(0)), Var("b")), Eq(Var("x"), IntVal(0)))
+
+    def test_break_only_affects_its_own_branch(self):
+        loop = While(
+            Var("b"),
+            [If(Var("c"), [Break()], [Assign("x", IntVal(1))])],
+            invariant=Var("I"))
+        _, obligations = wp([loop], Q)
+        assert obligations[0][1] == Implies(
+            And(Var("I"), Var("b")),
+            And(Implies(Var("c"), Q), Implies(Not(Var("c")), Var("I"))))
+
+    def test_break_targets_the_innermost_loop(self):
+        """In a nested loop the inner break lands on the inner loop's
+        postcondition -- which is the outer body's I1 -- and never on Q."""
+        inner = While(Var("b2"), [Break()], invariant=Var("I2"))
+        outer = While(Var("b1"), [inner], invariant=Var("I1"))
+        _, obligations = wp([outer], Q)
+        assert [k for k, _ in obligations] == [
+            "loop invariant preservation", "loop invariant preservation"]
+        assert obligations[0][1] == Implies(
+            And(Var("I2"), Var("b2")), Var("I1"))
+        assert obligations[1][1] == Implies(
+            And(Var("I1"), Var("b1")),
+            And(Var("I2"), Implies(Not(Var("b2")), Var("I1"))))
+
+    def test_break_outside_a_loop_is_reported(self):
+        result, obligations = wp([Break()], Q)
+        assert result == Q
+        assert obligations == [("unsupported construct", BoolVal(False))]
+
+    def test_continue_outside_a_loop_is_reported(self):
+        result, obligations = wp([Continue()], Q)
+        assert result == Q
+        assert obligations == [("unsupported construct", BoolVal(False))]
 
 
 # ---------------------------------------------------------------------------

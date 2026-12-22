@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Optional
 
+from pylean.kernel.context import LocalContext
 from pylean.kernel.expressions import Expr, Meta, App, Lam, Pi, Let, Var, Sort, Const
 
 
@@ -25,17 +26,26 @@ class MetaContext:
     def __init__(self) -> None:
         self._types: Dict[int, Expr] = {}
         self._binders: Dict[int, int] = {}
+        self._contexts: Dict[int, LocalContext] = {}
         self._assign: Dict[int, Expr] = {}
         self._next_id = 0
 
     # -- creation ----------------------------------------------------------------
-    def new_meta(self, ty: Expr, binders: int = 0) -> Meta:
+    def new_meta(self, ty: Expr, binders: int = 0,
+                 context: Optional[LocalContext] = None) -> Meta:
         """Create a metavariable with expected type ``ty`` living over
-        ``binders`` binders of the local context."""
+        ``binders`` binders of the local context.
+
+        ``context`` is the local context the metavariable was created in,
+        when the caller has one: it is what an unsolvable-metavariable error
+        renders, so a reader sees the hypotheses that were in scope.
+        """
         mid = self._next_id
         self._next_id += 1
         self._types[mid] = ty
         self._binders[mid] = binders
+        if context is not None:
+            self._contexts[mid] = context
         return Meta(mid)
 
     def meta_type(self, mid: int) -> Expr:
@@ -47,6 +57,11 @@ class MetaContext:
             from pylean.kernel.typecheck import KernelError
             raise KernelError("unknown metavariable ?m%d" % mid,
                               kind="meta") from None
+
+    def meta_context(self, mid: int) -> LocalContext:
+        """The local context a metavariable was created in (empty when the
+        caller did not record one)."""
+        return self._contexts.get(mid, LocalContext())
 
     def meta_binders(self, mid: int) -> int:
         try:

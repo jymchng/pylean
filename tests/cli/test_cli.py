@@ -535,9 +535,9 @@ def test_search_lists_all_matches(capsys):
     assert main(["search", "mul"]) == 0
     out = capsys.readouterr().out
     for expected in ("Nat.mul", "mul_zero", "mul_succ", "zero_mul",
-                     "succ_mul", "mul_comm"):
+                     "succ_mul", "mul_comm", "mul_one", "one_mul"):
         assert expected in out
-    assert out.strip().endswith("(6 match(es))")
+    assert out.strip().endswith("(8 match(es))")
 
 
 # ---------------------------------------------------------------------------

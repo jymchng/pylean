@@ -29,10 +29,15 @@ from pylean.kernel import (
 # decreases the term order (loop protection for commutativity)
 SIMPLE_SIMP_LEMMAS = [
     ("add_zero", False),        # n + 0 = n
+    ("zero_add", False),        # 0 + n = n
     ("mul_zero", False),        # n * 0 = 0
     ("zero_mul", False),        # 0 * n = 0
+    ("mul_one", False),         # n * 1 = n
+    ("one_mul", False),         # 1 * n = n
     ("mul_succ", False),        # n * succ m = n * m + n
     ("add_succ", False),        # n + succ m = succ (n + m)
+    ("add_assoc", False),       # (a + b) + c = a + (b + c)
+    ("add_right_comm", False),  # (a + b) + c = (a + c) + b
     ("add_comm", True),         # n + m = m + n   (ordered)
     ("mul_comm", True),         # n * m = m * n   (ordered)
 ]
@@ -111,20 +116,42 @@ def _try_rewrite_lemma(state, lemma_name: str, lemma_ty: Expr,
         return False
     proof = state.env.get(lemma_name).value
     concrete_proof = instantiate_proof(proof, binding, num_binders)
-    # the concrete equation: Eq ty lhs' rhs' -- recompute from the concrete
-    # proof's type
+    # the concrete equation: instantiate the lemma's STATEMENT, not the
+    # concrete proof's type.  For a lemma proved by ``rfl`` the inferred
+    # type of ``lemma a`` is the reflexive ``a = a``, which would make the
+    # rewrite a no-op that "succeeds" forever (a rewrite loop).
+    concrete_eq = _instantiate_statement(lemma_ty, binding, num_binders)
+    if concrete_eq is None:
+        return False
+    eq_ty, (_ty, lhs_c, rhs_c) = concrete_eq
+    if lhs_c == rhs_c:
+        return False
     tc = TypeChecker(state.env, metas=state.metas)
     try:
-        eq_ty = red.whnf(tc.infer(concrete_proof, state.current.ctx))
-        head, eq_args = _ua(eq_ty)
-        if not (isinstance(head, Const) and head.name == "Eq"
-                and len(eq_args) == 3):
-            return False
-        _ty, lhs_c, rhs_c = eq_args
+        # the proof must really inhabit the instantiated statement
+        tc.check(concrete_proof, eq_ty, state.current.ctx)
         _rewrite_with(state, _ty, lhs_c, rhs_c, concrete_proof, lemma_name)
         return True
     except (TacticError, KernelError):
         return False
+
+
+def _instantiate_statement(lemma_ty: Expr, binding, num_binders: int):
+    """Instantiate a lemma's ``Pi`` telescope with ``binding``; return
+    ``(equation type, (ty, lhs, rhs))`` or None."""
+    from pylean.kernel.substitution import instantiate
+    from pylean.kernel import Pi, unfold_app as _ua
+    if any(num_binders - 1 - i not in binding for i in range(num_binders)):
+        return None
+    ty = lemma_ty
+    for i in range(num_binders):
+        if not isinstance(ty, Pi):
+            return None
+        ty = instantiate(ty.codomain, binding[num_binders - 1 - i], 0)
+    head, eq_args = _ua(ty)
+    if not (isinstance(head, Const) and head.name == "Eq" and len(eq_args) == 3):
+        return None
+    return ty, eq_args
 
 
 def _find_match(goal: Expr, pattern: Expr, num_binders: int):

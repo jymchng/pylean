@@ -122,6 +122,12 @@ def _prove_add(env: Environment, b: TermBuilder) -> None:
     val = nlam("n", Nat, _nat_rec(motive, case_zero, case_succ, nvar("n")))
     b.add_theorem("add_zero", to_de_brujin(ty, []), to_de_brujin(val, []))
 
+    # -- zero_add : forall n, add zero n = n  (rfl: add recurses on its first
+    #    argument) ------------------------------------------------------------
+    ty = npi("n", Nat, _n_eq(_add(Zero, nvar("n")), nvar("n")))
+    val = nlam("n", Nat, _rfl(_add(Zero, nvar("n"))))
+    b.add_theorem("zero_add", to_de_brujin(ty, []), to_de_brujin(val, []))
+
     # -- add_succ : forall n m, add n (succ m) = succ (add n m) ---------------
     ty = npi("n", Nat,
              npi("m", Nat,
@@ -240,6 +246,12 @@ def _prove_mul(env: Environment, b: TermBuilder) -> None:
     ty = npi("n", Nat, _n_eq(_mul(nvar("n"), Zero), Zero))
     val = nlam("n", Nat, _rfl(_mul(nvar("n"), Zero)))
     b.add_theorem("mul_zero", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+    # -- mul_one : forall n, mul n (succ zero) = n  (rfl: mul recurses on its
+    #    second argument, so mul n (succ zero) reduces to add zero n = n) ------
+    ty = npi("n", Nat, _n_eq(_mul(nvar("n"), _succ(Zero)), nvar("n")))
+    val = nlam("n", Nat, _rfl(_mul(nvar("n"), _succ(Zero))))
+    b.add_theorem("mul_one", to_de_brujin(ty, []), to_de_brujin(val, []))
 
     # -- mul_succ : forall n m, mul n (succ m) = add (mul n m) n  (rfl) ----------
     ty = npi("n", Nat,
@@ -462,6 +474,18 @@ def _prove_mul(env: Environment, b: TermBuilder) -> None:
                nlam("m", Nat,
                     _nat_rec(motive, case_zero, case_succ, nvar("n"))))
     b.add_theorem("mul_comm", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+    # -- one_mul : forall n, mul (succ zero) n = n ------------------------------
+    # from mul_comm and mul_one
+    ty = npi("n", Nat, _n_eq(_mul(_succ(Zero), nvar("n")), nvar("n")))
+    val = nlam("n", Nat,
+               napp(nconst("eq_trans"), Nat,
+                    _mul(_succ(Zero), nvar("n")),
+                    _mul(nvar("n"), _succ(Zero)),
+                    nvar("n"),
+                    napp(nconst("mul_comm"), _succ(Zero), nvar("n")),
+                    napp(nconst("mul_one"), nvar("n"))))
+    b.add_theorem("one_mul", to_de_brujin(ty, []), to_de_brujin(val, []))
 
 
 def _prove_le(env: Environment, b: TermBuilder) -> None:

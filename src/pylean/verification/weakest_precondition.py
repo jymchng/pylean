@@ -153,9 +153,16 @@ def _wp(stmt, Q: Sym, obligations) -> Sym:
         return simplify(And(inv, Implies(Not(stmt.cond), Q)))
 
     if isinstance(stmt, Assert):
-        obligations.append(("assertion " + (stmt.message or ""),
-                            simplify(Implies(_TRUE, stmt.cond))))
-        return simplify(And(stmt.cond, Q))
+        # wp(assert cond, Q) = cond and (cond -> Q): the condition has to
+        # hold here, and the continuation may assume it.  Keeping the
+        # implication instead of simplifying to Q is deliberate -- it is
+        # what hands `cond` to the discharger as a hypothesis while proving
+        # Q, so an assertion implied by the path condition is provable and
+        # one that is not stays FAILED.  No separate side obligation is
+        # emitted: it could not see the path condition and would report a
+        # symbolic `cond` as unprovable even when the main obligation is
+        # discharged.
+        return simplify(And(stmt.cond, Implies(stmt.cond, Q)))
 
     if isinstance(stmt, Return):
         return simplify(subst(Q, {"__result__": stmt.value}))
@@ -190,9 +197,6 @@ def _read_only(body: List) -> Dict[str, Sym]:
 
     walk(body)
     return {name: Var(name) for name in assigned}
-
-
-_TRUE = BoolVal(True)
 
 
 def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:

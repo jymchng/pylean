@@ -120,6 +120,21 @@ class TestIsTriviallyValid:
         assert _is_trivially_valid(BoolVal(True), Lt(X, X)) is False
         assert _is_trivially_valid(BoolVal(True), Le(X, Y)) is False
 
+    def test_a_conjunct_of_the_premise_is_valid(self):
+        """p and q -> p (or q) is the one inequality step taken: an
+        assertion's condition and an if guard both arrive as premises."""
+        premise = And(Le(IntVal(0), X), Lt(X, Y))
+        assert _is_trivially_valid(premise, Le(IntVal(0), X)) is True
+        assert _is_trivially_valid(premise, Lt(X, Y)) is True
+        assert _is_trivially_valid(premise, Lt(IntVal(0), X)) is False
+        assert _is_trivially_valid(Le(IntVal(0), X), Lt(IntVal(0), X)) is False
+
+    def test_implication_with_identical_inequality_is_verified(self):
+        assert default_discharger(
+            Implies(Le(IntVal(0), X), Le(IntVal(0), X)))[0] == "VERIFIED"
+        assert default_discharger(
+            Implies(Le(IntVal(0), X), Lt(IntVal(0), X)))[0] == "FAILED"
+
     def test_boolean_leaves(self):
         assert _is_trivially_valid(BoolVal(True), BoolVal(True)) is True
         assert _is_trivially_valid(BoolVal(True), BoolVal(False)) is False

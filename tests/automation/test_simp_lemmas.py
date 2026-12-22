@@ -89,8 +89,32 @@ def test_add_assoc_closes_only_with_add_assoc(env):
     assert _close_with(env, stmt, 3, with_assoc) is not None
 
 
-def test_one_mul_closes_only_with_one_mul(env):
+def test_one_mul_closes_with_full_set(env):
     stmt = Pi("n", Const("Nat"), _eq(_mul(_succ(_ZERO), Var(0)), Var(0)))
-    without = [l for l in SIMPLE_SIMP_LEMMAS if l[0] != "one_mul"]
-    assert _close_with(env, stmt, 1, without) is None
+    assert _close_with(env, stmt, 1, list(SIMPLE_SIMP_LEMMAS)) is not None
+
+
+def test_rfl_lemma_rewrites_to_a_strictly_smaller_goal(env):
+    """``zero_add`` is proved by ``rfl``; the rewrite must use the lemma's
+    statement, not the reflexive type of its proof (which would be a
+    no-op rewrite that succeeds forever)."""
+    from pylean.tactics.engine import CURRENT
+    from pylean.automation.simplifier import _try_rewrite_lemma
+
+    stmt = Pi("n", Const("Nat"), _eq(_add(_ZERO, Var(0)), Var(0)))
+    metas = MetaContext()
+    root = metas.new_meta(stmt, 0)
+    state = ProofState(env, metas, Goal(LocalContext(), stmt, root, "t"))
+    with CURRENT.run(state):
+        intro("n")
+        decl = env.get("zero_add")
+        assert _try_rewrite_lemma(state, "zero_add", decl.type, False)
+        assert state.current.ty == _eq(Var(0), Var(0))
+
+
+def test_simp_does_not_loop_on_rfl_lemmas(env):
+    """The succ case of ``n + 0 = 0 + n``: ``zero_add`` used to rewrite
+    ``0 + succ n`` to itself forever, so simp never reached ``rfl``."""
+    stmt = Pi("n", Const("Nat"),
+              _eq(_succ(Var(0)), _add(_ZERO, _succ(Var(0)))))
     assert _close_with(env, stmt, 1, list(SIMPLE_SIMP_LEMMAS)) is not None

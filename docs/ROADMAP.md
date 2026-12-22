@@ -56,8 +56,8 @@ These are limitations visible in the code today, not promises.
   spines; other higher-order problems fail rather than guess
   (`elaboration/unification.py`).
 - **Optional backends are not bundled.** `z3` and `sympy` must be
-  installed separately; six solver tests exercise `sympy` and fail
-  without it. PyLean itself has zero runtime dependencies.
+  installed separately; the solver tests that exercise `sympy` skip when
+  it is missing. PyLean itself has zero runtime dependencies.
 - **The verification front end covers a Python subset.** Obligations
   outside closed arithmetic and linear `Nat` reasoning stay `FAILED`
   unless an external solver answers -- and solver answers are not
@@ -65,8 +65,15 @@ These are limitations visible in the code today, not promises.
 - **No hosted documentation site or editor/LSP integration.** Docs live in
   the repository and the REPL is a terminal interface.
 - **CI is Linux-only** (GitHub Actions, Python 3.12 and 3.13).
-- **Performance is bounded, not benchmarked.** Pure-Python checking is
-  governed by fuel and budget limits; no benchmark suite is included.
+- **Performance has a baseline, not a target.** Pure-Python checking is
+  governed by fuel and budget limits. `scripts/bench.py` measures kernel
+  type checking of the standard-library proofs and of a generated proof;
+  the recorded baseline (4-vCPU shared Linux box, Python 3.12,
+  `--repeats 9`) is a median of **8.1 ms** for the 24 stdlib proof terms
+  (min 7.5, max 9.4) and **3.6 ms** for an 80-step generated `eq_trans`
+  chain (min 3.6, max 4.3). Reproduce with `python scripts/bench.py`;
+  `--ceiling-ms N` makes it exit non-zero above a ceiling so CI can gate
+  on it.
 
 ## Possible next steps (unscheduled)
 

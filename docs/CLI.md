@@ -36,6 +36,55 @@ KERNEL ERROR (type): type mismatch
   ...
 ```
 
+### `pylean check FILE --json`
+
+With `--json` the command prints one JSON object on standard output
+instead of the human text. The exit status is unchanged: 0 when every
+declaration checks, 1 on a kernel, loading or proof error.
+
+```json
+{
+  "file": "thms.py",
+  "ok": true,
+  "theorems_checked": 1,
+  "theorems": [
+    {
+      "name": "eq_refl_nat",
+      "status": "ok"
+    }
+  ],
+  "error": null
+}
+```
+
+The fields are:
+
+| Field | Meaning |
+| --- | --- |
+| `file` | The path that was checked, as given on the command line |
+| `ok` | `true` when the run succeeded (exit status 0), `false` otherwise |
+| `theorems_checked` | Number of declarations admitted to the environment |
+| `theorems` | One `{name, status}` object per declaration; `status` is `ok` for a checked declaration or `failed` for a statement whose proof was rejected |
+| `error` | The error message when `ok` is `false`, otherwise `null` |
+
+On failure the human-readable error text (for example the `KERNEL ERROR`
+banner) is carried in `error` and nothing is written to standard error:
+
+```json
+{
+  "file": "bad.py",
+  "ok": false,
+  "theorems_checked": 0,
+  "theorems": [
+    {
+      "name": "bad_thm",
+      "status": "failed"
+    }
+  ],
+  "error": "ERROR: proof of bad_thm is incomplete: 1 goal(s) remain"
+}
+```
+
 ## `pylean prove FILE`
 
 Checks a file of theorem/proof pairs in two phases. First every

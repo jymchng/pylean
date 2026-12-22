@@ -2,7 +2,7 @@
 
 Commands::
 
-    pylean check file.py          elaborate and check all theorems in a file
+    pylean check file.py [--json] elaborate and check all theorems in a file
     pylean prove file.py          check statements, then theorem/proof pairs
     pylean interactive [file.py]  start an interactive proof session
     pylean inspect NAME           show a declaration and its dependencies
@@ -35,20 +35,77 @@ def _load_user_module(env: Environment, path: str) -> List[str]:
     return info.declarations
 
 
+def _check_json_payload(path: str, ok: bool, theorems,
+                        error: Optional[str] = None) -> dict:
+    """The machine-readable result of ``pylean check --json FILE``."""
+    return {
+        "file": path,
+        "ok": ok,
+        "theorems_checked": sum(1 for t in theorems
+                                if t["status"] == "ok"),
+        "theorems": theorems,
+        "error": error,
+    }
+
+
+def _declared_theorems(decls: List[str]) -> List[dict]:
+    """Per-theorem entries for the declarations admitted to the env."""
+    return [{"name": d, "status": "ok"} for d in decls]
+
+
+def _rejected_theorems(decls: List[str]) -> List[dict]:
+    """Entries for declarations admitted so far plus rejected proofs.
+
+    The module loader stops at the first error, so on failure the
+    environment only holds the declarations checked before it.  The
+    theorem registry also records statements whose proof was rejected,
+    which are reported as ``failed``.
+    """
+    from pylean import api
+    theorems = _declared_theorems(decls)
+    seen = set(decls)
+    for name, decl in api._REGISTRY.items():
+        if decl.value is None and name not in seen:
+            theorems.append({"name": name, "status": "failed"})
+    return theorems
+
+
+def _emit_check_json(payload: dict) -> None:
+    print(json.dumps(payload, indent=2))
+
+
 def cmd_check(args) -> int:
     from pylean.api import reset_environment
+    as_json = getattr(args, "json", False)
     env = reset_environment()
+    before = set(env.decl_names())
     try:
         decls = _load_user_module(env, args.file)
     except KernelError as e:
-        print("KERNEL ERROR:\n" + e.render(), file=sys.stderr)
+        if as_json:
+            _emit_check_json(_check_json_payload(
+                args.file, False, _rejected_theorems(
+                    sorted(set(env.decl_names()) - before)),
+                "KERNEL ERROR:\n" + e.render()))
+        else:
+            print("KERNEL ERROR:\n" + e.render(), file=sys.stderr)
         return 1
     except Exception as e:
-        print("ERROR: " + str(e), file=sys.stderr)
+        if as_json:
+            _emit_check_json(_check_json_payload(
+                args.file, False, _rejected_theorems(
+                    sorted(set(env.decl_names()) - before)),
+                "ERROR: " + str(e)))
+        else:
+            print("ERROR: " + str(e), file=sys.stderr)
         return 1
-    print("checked %d declaration(s):" % len(decls))
-    for d in decls:
-        print("  " + d)
+    if as_json:
+        _emit_check_json(_check_json_payload(
+            args.file, True, _declared_theorems(decls)))
+    else:
+        print("checked %d declaration(s):" % len(decls))
+        for d in decls:
+            print("  " + d)
     return 0
 
 
@@ -303,6 +360,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("check", help="check a file of theorems")
     p.add_argument("file")
+    p.add_argument("--json", action="store_true",
+                   help="print a machine-readable result")
     p.set_defaults(fn=cmd_check)
 
     p = sub.add_parser("prove", help="check statements then proofs in a file")

@@ -21,7 +21,6 @@ from pylean.verification.semantics import (
     Lt,
     Mod,
     Not,
-    Or,
     Var,
 )
 from pylean.verification.weakest_precondition import (
@@ -88,7 +87,7 @@ class TestWpSimpleStatements:
             [Assign("x", IntVal(2))],
         )
         result, _ = wp([stmt], Eq(Var("x"), IntVal(1)))
-        expected = Or(
+        expected = And(
             Implies(Var("c"), BoolVal(True)),          # then-branch proves it
             Implies(Not(Var("c")), BoolVal(False)),    # else-branch breaks it
         )
@@ -97,7 +96,7 @@ class TestWpSimpleStatements:
     def test_if_with_empty_else_uses_postcondition(self):
         stmt = If(Var("c"), [Assign("x", IntVal(1))], [])
         result, _ = wp([stmt], Eq(Var("x"), IntVal(1)))
-        expected = Or(
+        expected = And(
             Implies(Var("c"), BoolVal(True)),
             Implies(Not(Var("c")), Eq(Var("x"), IntVal(1))),
         )

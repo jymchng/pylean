@@ -54,6 +54,7 @@ SIMPLE_SIMP_LEMMAS = [
     ("zero_le", False),         # 0 <= m
     ("le_step", False),         # n <= m -> n <= succ m
     ("le_trans", False),        # a <= b -> b <= c -> a <= c
+    ("le_antisymm", False),     # a <= b -> b <= a -> a = b
 ]
 
 

@@ -190,13 +190,19 @@ discipline:
   was assembled; `tests/automation/test_simp_determinism.py` pins that by
   simplifying each goal under the default order and a fixed-seed shuffle.
   The set also carries the order lemmas `le_refl`, `le_succ`, `zero_le`,
-  `le_step` and `le_trans`: `Nat.le` is its own inductive, so those are
-  propositions rather than equations and are closing rules, not rewrites -
-  `_try_close_lemma` matches a lemma's conclusion against the goal and
-  fills the remaining arguments from the local hypotheses (`le_trans` is
-  what closes a goal like `x <= y -> y <= z -> x <= z`). A goal that is
-  not true stays open; `tests/automation/test_simp_order.py` pins each
-  closure, the negative goals, and that the order lemmas are axiom-free.
+  `le_step`, `le_trans` and `le_antisymm`: `Nat.le` is its own inductive, so
+  those are propositions rather than equations and are closing rules, not
+  rewrites - `_try_close_lemma` matches a lemma's conclusion against the goal
+  and fills the remaining arguments from the local hypotheses (`le_trans` is
+  what closes a goal like `x <= y -> y <= z -> x <= z`). `le_antisymm`
+  (`a <= b -> b <= a -> a = b`) is the one whose conclusion is an *equation*:
+  it is what turns an order goal into an equality goal, the shape most loop
+  invariants end in, and it closes `a = b` from the two order hypotheses.
+  A goal that is not true stays open; `tests/automation/test_simp_order.py`
+  pins each closure, the negative goals, and that the order lemmas are
+  axiom-free, and `tests/automation/test_simp_antisymm.py` pins antisymmetry
+  specifically - the goal closes with the lemma in the set and stays open
+  without it, and a one-sided or unrelated pair of hypotheses stays open.
   The set also carries the `Nat.sub` lemmas `sub_zero`, `sub_succ` and
   `succ_sub_one` from the reconstruction. All three are `rfl` theorems and
   `Nat.sub` reduces on its second argument, so they add no power the

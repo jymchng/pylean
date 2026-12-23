@@ -650,6 +650,17 @@ class _BodyTranslator:
         if isinstance(s.iter, (pyast.Tuple, pyast.List)):
             return self.translate_for_literal(s, scope)
         call = s.iter
+        if isinstance(call, pyast.Dict):
+            raise ValueError(
+                "a dict literal is not unrolled: a dict has no fixed "
+                "element order and only a tuple/list literal or range(..) "
+                "is supported")
+        if (isinstance(call, pyast.Call)
+                and isinstance(call.func, pyast.Attribute)
+                and call.func.attr == "items"):
+            raise ValueError(
+                "iterating over `.items()` is not supported: a dict is not "
+                "unrolled")
         if (isinstance(call, pyast.Call)
                 and isinstance(call.func, pyast.Name)
                 and call.func.id == "enumerate"):

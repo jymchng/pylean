@@ -713,6 +713,9 @@ def cmd_search(args) -> int:
               file=sys.stderr)
         return 1
     env = get_environment()
+    # decl_names() is the environment's sorted, cached name list, so the
+    # output order is that sort and not the order declarations were inserted;
+    # --json reads the same list and prints the same order.
     matches = [n for n in env.decl_names() if regex.search(n)]
     if getattr(args, "json", False):
         from pylean.interactive.pretty import pretty

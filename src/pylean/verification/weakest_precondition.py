@@ -177,7 +177,20 @@ def _wp_seq(stmts: List, Q: Sym, obligations, loop=None,
         post = Q
     result = Q
     for stmt in reversed(stmts):
+        mark = len(obligations)
         result = _wp(stmt, result, obligations, loop, post)
+        # An initialization obligation is stated in the state where its loop
+        # is entered.  The statements before that loop are part of that
+        # state, so their weakest precondition is pushed into the formula.
+        # Obligations `stmt` itself just generated are already stated at its
+        # own entry and are left alone (only indices below `mark` are ours).
+        i = 0
+        while i < mark:
+            label, formula = obligations[i]
+            if _is_init_label(label):
+                obligations[i] = (label,
+                                  simplify(_wp(stmt, formula, [], loop)))
+            i = i + 1
     return simplify(result)
 
 
@@ -251,6 +264,12 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         ambient = simplify(And(outer, inv))
         inner = _Loop(inv, Q, ambient)
         body_wp = _wp_seq(stmt.body, inv, obligations, inner, post)
+
+        # initialization: the invariant has to hold on entry.  The formula is
+        # stated at the loop and `_wp_seq` pushes the preceding statements into
+        # it, so it is wp(init, I) and not merely I in the final state.
+        obligations.append((_loop_kind("loop invariant initialization", stmt),
+                            inv))
         preserve = simplify(Implies(And(ambient, stmt.cond), body_wp))
         obligations.append((_loop_kind("loop invariant preservation", stmt),
                             preserve))
@@ -281,6 +300,14 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
                         Lt(post, stmt.variant))))
                 obligations.append((_loop_kind("termination variant", stmt),
                                     decrease))
+        # exit: on leaving the loop the state satisfies the invariant and the
+        # negated guard, and that is what has to establish Q.  It is its own
+        # obligation (with the invariant in the premise) because the main
+        # postcondition alone would check Q without assuming I, reporting a
+        # true postcondition as FAILED -- or, if Q were dropped, accepting a
+        # loop whose exit state does not satisfy it.
+        exit_wp = simplify(Implies(And(ambient, Not(stmt.cond)), Q))
+        obligations.append((_loop_kind("loop exit", stmt), exit_wp))
         return simplify(And(inv, Implies(Not(stmt.cond), Q)))
 
     if isinstance(stmt, Assert):
@@ -316,6 +343,11 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
 def Add_of(a, b):
     from pylean.verification.semantics import Add as SAdd
     return SAdd(a, b) if isinstance(a, Sym) else a
+
+
+def _is_init_label(label: str) -> bool:
+    """True for a loop-invariant initialization obligation's name."""
+    return label.startswith("loop invariant initialization")
 
 
 def _loop_kind(kind: str, stmt: "While") -> str:

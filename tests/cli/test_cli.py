@@ -755,6 +755,53 @@ def test_inspect_json_unknown_declaration(capsys):
     assert "unknown declaration: no_such_decl_xyz" in captured.err
 
 
+def _module_env(monkeypatch, name="mymod", decls=("Nat.zero", "add_zero")):
+    """Register a module in the default environment, as the module system does."""
+    from pylean import api
+    env = api.reset_environment()
+    env.add_module(name, list(decls))
+    monkeypatch.setattr(api, "_DEFAULT_ENV", env)
+    return env
+
+
+def test_inspect_module_lists_declarations(monkeypatch, capsys):
+    """A module name lists its declarations, sorted, as name/kind/type."""
+    _module_env(monkeypatch)
+    assert main(["inspect", "mymod"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    lines = captured.out.splitlines()
+    assert lines[0] == "module: mymod"
+    # sorted by name: "Nat.zero" sorts before "add_zero" (uppercase first).
+    assert lines[1].startswith("  Nat.zero")
+    assert "constructor" in lines[1]
+    assert "Nat" in lines[1]
+    assert lines[2].startswith("  add_zero")
+    assert "theorem" in lines[2]
+
+
+def test_inspect_module_json_is_an_array(monkeypatch, capsys):
+    """--json emits the same objects as an array."""
+    _module_env(monkeypatch)
+    assert main(["inspect", "mymod", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert [e["name"] for e in payload] == ["Nat.zero", "add_zero"]
+    assert payload[0]["kind"] == "constructor"
+    assert payload[1]["kind"] == "theorem"
+    assert all(set(e) == {"name", "kind", "type"} for e in payload)
+
+
+def test_inspect_unknown_module_keeps_the_clear_error(monkeypatch, capsys):
+    """A name that is neither a declaration nor a module is the old error."""
+    _module_env(monkeypatch)
+    assert main(["inspect", "othermod"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "unknown declaration: othermod\n"
+
+
 def test_inspect_axioms_human_output_is_unchanged(capsys):
     assert main(["inspect-axioms", "add_zero"]) == 0
     assert capsys.readouterr().out == "add_zero depends on no axioms\n"

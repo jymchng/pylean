@@ -13,6 +13,11 @@ All examples below are real output from PyLean 0.9.0. Commands that reach
 the standard library start from the default environment built by
 `pylean.stdlib.build_stdlib()`.
 
+The fenced `python` blocks are executed by `tests/test_doc_examples.py`, and
+the `bash` blocks are checked for the `pylean` subcommands they name. A block
+that is a fragment rather than a runnable program is marked by writing
+`notest` on its fence line (` ```python notest `), and the test skips it.
+
 ## `pylean check FILE [FILE ...]`
 
 Loads each Python module through the module system, elaborates every
@@ -110,7 +115,7 @@ pretty-printed, so they are not one JSON value). A reader should decode
 them in sequence rather than parse the whole output at once, for example
 with `json.JSONDecoder().raw_decode`:
 
-```python
+```python notest
 text = subprocess.run(argv, capture_output=True, text=True).stdout
 decoder, docs, i = json.JSONDecoder(), [], 0
 while i < len(text):
@@ -312,6 +317,41 @@ pylean inspect Nat.add --json
 
 An unknown name is still `unknown declaration: NAME` on standard error
 with exit status 1, in both modes.
+
+A `NAME` that is not a declaration is looked up as a **module** the
+environment knows: the module system registers one when it loads a file
+(`pylean check` does that per file). The module's declarations are listed
+in sorted order with their name, kind and type:
+
+```bash
+pylean inspect mymod
+```
+
+```
+module: mymod
+  Nat.zero  constructor  Nat
+  add_zero  theorem      Nat -> (Eq.{1} Nat (Nat.add n Nat.zero) n)
+```
+
+With `--json` the same entries are one array:
+
+```json
+[
+  {
+    "name": "Nat.zero",
+    "kind": "constructor",
+    "type": "Nat"
+  },
+  {
+    "name": "add_zero",
+    "kind": "theorem",
+    "type": "Nat -> (Eq.{1} Nat (Nat.add n Nat.zero) n)"
+  }
+]
+```
+
+A name that is neither a declaration nor a loaded module keeps the error
+above and exit status 1.
 
 ## `pylean inspect-axioms NAME`
 

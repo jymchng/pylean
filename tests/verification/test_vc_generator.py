@@ -269,6 +269,47 @@ def non_decreasing_variant(n: int) -> int:
 
 @contract
 @requires(lambda n: n >= 0)
+def good_loop(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    # invariant: i <= n
+    while i < n:
+        i = i + 1
+    return i
+
+
+@contract
+def bad_init_loop(n: int) -> int:
+    i = 0
+    # invariant: i >= 5
+    while i < n:
+        i = i + 1
+    return i
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda n, result: result >= 0)
+def loop_exit_from_invariant(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i = i + 1
+    return i
+
+
+@contract
+@ensures(lambda n, result: result == n)
+def loop_exit_not_implied(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i = i + 1
+    return i
+
+
+@contract
+@requires(lambda n: n >= 0)
 @ensures(lambda result: result >= 0)
 def sum_range(n: int) -> int:
     total = 0
@@ -1257,6 +1298,53 @@ class TestVerifyProgram:
         for o in report.obligations:
             assert o.status in ("VERIFIED", "UNVERIFIED (solver)", "FAILED")
 
+    def test_loop_with_correct_invariant_initialization_verifies(self):
+        """The initialization obligation is generated, and a correct loop
+        discharges it together with preservation and the postcondition."""
+        report = verify_program(good_loop)
+        assert report.verified is True
+        assert report.partially_verified is False
+        assert [o.kind for o in report.obligations] == [
+            "loop invariant initialization (line 7)",
+            "loop invariant preservation (line 7)",
+            "loop exit (line 7)",
+            "postcondition"]
+        assert all(o.status == "VERIFIED" for o in report.obligations)
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_loop_exit_obligation_uses_the_invariant(self):
+        """The postcondition only follows from I and not C, and the exit
+        obligation assumes both, so the loop verifies."""
+        report = verify_program(loop_exit_from_invariant)
+        assert report.verified is True
+        exit_obl = [o for o in report.obligations
+                    if o.kind.startswith("loop exit")]
+        assert len(exit_obl) == 1
+        assert exit_obl[0].status == "VERIFIED"
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_loop_exit_obligation_that_does_not_follow_is_failed(self):
+        """`i >= 0 and not (i < n)` does not give `i == n`: FAILED, and the
+        report is never VERIFIED."""
+        report = verify_program(loop_exit_not_implied)
+        assert report.verified is False
+        exit_obl = [o for o in report.obligations
+                    if o.kind.startswith("loop exit")]
+        assert len(exit_obl) == 1
+        assert exit_obl[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_loop_with_false_invariant_on_entry_is_not_verified(self):
+        """`i >= 5` after `i = 0` fails initialization; even though
+        preservation discharges, the report is never VERIFIED."""
+        report = verify_program(bad_init_loop)
+        assert report.verified is False
+        init = [o for o in report.obligations
+                if o.kind.startswith("loop invariant initialization")]
+        assert len(init) == 1
+        assert init[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
     def test_counting_loop_variant_is_discharged(self):
         """`n - i` strictly decreases when i += 1, so the termination
         obligation is VERIFIED by the linear arithmetic."""
@@ -1283,7 +1371,10 @@ class TestVerifyProgram:
         assert report.partially_verified is False
         kinds = [o.kind for o in report.obligations]
         assert kinds[-1] == "postcondition"
-        assert kinds[0].startswith("loop invariant preservation (line ")
+        assert any(k.startswith("loop invariant initialization (line ")
+                   for k in kinds)
+        assert any(k.startswith("loop invariant preservation (line ")
+                   for k in kinds)
         assert all(o.status == "VERIFIED" for o in report.obligations)
         assert "Result:  VERIFIED" in report.render()
 
@@ -1327,11 +1418,15 @@ class TestVerifyProgram:
         is FAILED, so the report is never VERIFIED."""
         report = verify_program(break_violates_postcondition)
         assert report.verified is False
-        assert report.partially_verified is False
-        preserve = report.obligations[0]
+        # the initialization obligation is VERIFIED, so the report is
+        # partial -- never VERIFIED, and the failing loop obligation is the
+        # preservation one
+        assert report.partially_verified is True
+        preserve = [o for o in report.obligations
+                    if o.kind.startswith("loop invariant preservation")][0]
         assert preserve.kind.startswith("loop invariant preservation (line ")
         assert preserve.status == "FAILED"
-        assert "Result:  FAILED (obligations remain unresolved)" in report.render()
+        assert "Result:  VERIFIED" not in report.render()
 
     def test_for_range_sum_with_invariant_verifies(self):
         """A `for` over `range` is a guarded loop with an invariant: the
@@ -1376,7 +1471,8 @@ class TestAugmentedAssignmentVerification:
         assert report.partially_verified is False
         kinds = [o.kind for o in report.obligations]
         assert kinds[-1] == "postcondition"
-        assert kinds[0].startswith("loop invariant preservation (line ")
+        assert any(k.startswith("loop invariant preservation (line ")
+                   for k in kinds)
         assert all(o.status == "VERIFIED" for o in report.obligations)
         assert "Result:  VERIFIED" in report.render()
 

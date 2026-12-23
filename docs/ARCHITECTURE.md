@@ -68,6 +68,15 @@ checker (`KernelError`, kind `meta`), so nothing unproven can slip through.
 | `kernel/recursion.py` | Rejects direct self-reference in definitions; recursion must go through a recursor. |
 | `kernel/certificates.py` | Serialisable `ProofCertificate` plus independent re-validation. |
 
+The environment is append-only and imports are idempotent: admitting a
+declaration that is identical to the one already stored (same class, universe
+parameters, type and value) is a no-op that returns the stored declaration and
+does not bump the version, while a *different* declaration under an existing
+name raises `KernelError` (kind `scope`) naming both.  The module manager
+imports into it repeatedly - a diamond import loads a file once, but the same
+declaration can still arrive twice - so the rule is what keeps a re-import from
+either failing or silently replacing a name.
+
 `TypeChecker.check_proof` is the final gate, and the property it must have --
 it never accepts an ill-typed term -- is pinned by a deterministic fuzz test
 as well as by the hand-written cases: `tests/kernel/test_typecheck_fuzz.py`
@@ -112,11 +121,26 @@ with a corrupted proof term, axiom list or kernel version are rejected.
 ### Elaboration
 
 - `elaboration/metavariables.py` implements `MetaContext`: expected types,
-  assignments and an occurs check.
+  assignments, an occurs check and, when the caller records it, the local
+  context each metavariable was created in.
 - `elaboration/unification.py` implements first-order unification of
   application spines, metavariable assignment, Miller pattern unification
   and structural descent through lambdas and Pis. Outside the pattern
   fragment it reports failure rather than guessing.
+
+A metavariable the unifier cannot solve is an `UnsolvedMetaError`: still a
+`UnificationError` for the unifier's callers, and a `KernelError` whose
+`render()` names the expected type, the actual term and the context. For
+`?m0 : Nat` created under `x : Nat`, unifying it with `?m0 Nat.zero` prints:
+
+```
+KERNEL ERROR (meta): occurs check failed: ?m0 occurs in (?m0 Nat.zero)
+  expression: ?m0
+  expected:   Nat
+  actual:     (?m0 Nat.zero)
+  context:
+    x : Nat
+```
 
 ### Tactics
 

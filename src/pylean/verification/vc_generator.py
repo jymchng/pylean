@@ -653,6 +653,13 @@ def verify_program(f: Callable,
 
     body_wp, side = wp(stmts, post)
     for label, formula in side:
+        if label.startswith("loop invariant initialization"):
+            # The initialization obligation is proved in the state the loop
+            # is entered from, where the function's precondition holds: the
+            # main obligation gets it as an implication's premise, and this
+            # one has to as well or a loop whose invariant follows from
+            # `requires` would report a failure it does not have.
+            formula = Implies(pre, formula)
         obligations.append(Obligation(label, formula, "FAILED"))
     for label, formula in safety_obligations(stmts):
         obligations.append(Obligation(label, formula, "FAILED"))

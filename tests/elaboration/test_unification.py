@@ -240,6 +240,38 @@ def test_meta_head_of_spine_assigned_first_order():
     assert u.metas.assignment(m.id) == Succ
 
 
+def test_unsolved_meta_error_renders_types_and_context():
+    """An unsolvable metavariable renders like a kernel error: expected
+    type, actual term and the metavariable's non-empty local context."""
+    from pylean.kernel import KernelError, LocalContext
+
+    u = make_unifier()
+    ctx = LocalContext().push("x", Nat)
+    m = u.metas.new_meta(Nat, binders=1, context=ctx)
+    with pytest.raises(KernelError) as excinfo:
+        u.unify(m, App(m, Zero))
+    err = excinfo.value
+    # the unifier's own contract is preserved ...
+    assert isinstance(err, UnificationError)
+    assert err.left == m
+    assert err.right == App(m, Zero)
+    # ... and the kernel's rendering names both types and the context
+    text = err.render()
+    assert text.startswith("KERNEL ERROR (meta): occurs check failed")
+    assert "expression: ?m0" in text
+    assert "expected:   Nat" in text
+    assert "actual:     (?m0 Nat.zero)" in text
+    assert "context:" in text
+    assert "x : Nat" in text
+
+
+def test_meta_context_defaults_to_empty():
+    """A meta created without a context reports an empty one, not None."""
+    u = make_unifier()
+    m = u.metas.new_meta(Nat)
+    assert len(u.metas.meta_context(m.id)) == 0
+
+
 def test_occurs_check_fails():
     u = make_unifier()
     m = u.metas.new_meta(Nat)

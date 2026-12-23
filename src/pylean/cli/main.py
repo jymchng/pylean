@@ -7,7 +7,8 @@ Commands::
                                  directories
     pylean prove file.py [--json] check statements, then theorem/proof pairs
     pylean interactive [file.py]  start an interactive proof session
-    pylean inspect NAME [--json]  show a declaration and its dependencies
+    pylean inspect NAME [--json]  show a declaration (or a loaded module's
+                                 declarations) and its dependencies
     pylean inspect-axioms NAME [--json]  list the axiom footprint of a theorem
     pylean search PATTERN [--json] search declarations by name
     pylean normalize EXPR         normalise a numeric expression
@@ -312,17 +313,75 @@ def cmd_interactive(args) -> int:
             return 1
 
 
+def _module_entries(env, name: str):
+    """The declarations a module registered in ``env`` offers, or None.
+
+    A module is what the module system loaded into the environment
+    (``env.modules()`` maps its name to the declarations it added), so the
+    entries are read back from the environment rather than from the file:
+    name, kind and pretty-printed type, sorted by name.
+    """
+    modules = env.modules()
+    if name not in modules:
+        return None
+    from pylean.interactive.pretty import pretty
+    entries = []
+    seen = set()
+    for decl_name in sorted(modules[name]):
+        if decl_name in seen:
+            continue
+        seen.add(decl_name)
+        try:
+            decl = env.get(decl_name)
+        except KeyError:
+            # The module record names a declaration the environment no longer
+            # holds; listing it with a made-up kind would be worse than
+            # leaving it out.
+            continue
+        entries.append({
+            "name": decl.name,
+            "kind": decl.kind.value,
+            "type": pretty(decl.type),
+        })
+    return entries
+
+
+def _pad(text: str, width: int) -> str:
+    out = text
+    while len(out) < width:
+        out += " "
+    return out
+
+
 def cmd_inspect(args) -> int:
     from pylean.api import get_environment
     from pylean.interactive.pretty import pretty
     env = get_environment()
+    as_json = getattr(args, "json", False)
     try:
         decl = env.get(args.name)
     except KeyError:
-        print("unknown declaration: " + args.name, file=sys.stderr)
-        return 1
+        entries = _module_entries(env, args.name)
+        if entries is None:
+            print("unknown declaration: " + args.name, file=sys.stderr)
+            return 1
+        if as_json:
+            _emit_json(entries)
+            return 0
+        print("module: " + args.name)
+        wname = 0
+        wkind = 0
+        for e in entries:
+            if len(e["name"]) > wname:
+                wname = len(e["name"])
+            if len(e["kind"]) > wkind:
+                wkind = len(e["kind"])
+        for e in entries:
+            print("  " + _pad(e["name"], wname + 2)
+                  + _pad(e["kind"], wkind + 2) + e["type"])
+        return 0
     deps = env.direct_dependencies(decl.name)
-    if getattr(args, "json", False):
+    if as_json:
         _emit_json({
             "name": decl.name,
             "kind": decl.kind.value,

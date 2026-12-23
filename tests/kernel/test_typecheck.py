@@ -103,8 +103,11 @@ def test_duplicate_declaration_rejected(stdlib_env):
     Nat = Const("Nat")
     decl = DefDecl("mydef", (), Nat, Const("Nat.zero"))
     stdlib_env.add(decl)
-    with pytest.raises(ValueError):
-        stdlib_env.add(DefDecl("mydef", (), Nat, Const("Nat.zero")))
+    # an identical import is idempotent ...
+    assert stdlib_env.add(DefDecl("mydef", (), Nat, Const("Nat.zero"))) is decl
+    # ... a different declaration under the name is a clash
+    with pytest.raises(KernelError, match="name clash"):
+        stdlib_env.add(DefDecl("mydef", (), Nat, Const("Nat.succ")))
 
 
 def test_def_must_typecheck(stdlib_env):

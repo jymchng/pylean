@@ -3554,6 +3554,302 @@ def _declare_factor_list(env: Environment, b: TermBuilder) -> None:
                   to_de_brujin(_n_eq_list(witness_12, l123), []),
                   to_de_brujin(_rfl_list(l123), []))
 
+# -- prime factorisations -----------------------------------------------------
+def _declare_factors(env: Environment, b: TermBuilder) -> None:
+    def _factors(x):
+        return napp(nconst("Factors"), x)
+
+    # Factors n : Prop, the inductive "n is a product of primes"
+    one_ctor = ntelescope([], _factors(_one()))
+    mul_ctor = ntelescope(
+        [("p", Nat, BinderInfo.DEFAULT),
+         ("m", Nat, BinderInfo.DEFAULT),
+         ("hp", napp(nconst("Prime"), nvar("p")), BinderInfo.DEFAULT),
+         ("hf", _factors(nvar("m")), BinderInfo.DEFAULT)],
+        _factors(_mul(nvar("p"), nvar("m"))))
+    declare_inductive(
+        env, "Factors", (), [],
+        [("n", to_de_brujin(Nat, []))],
+        [("Factors.one", to_de_brujin(one_ctor, [])),
+         ("Factors.mul", to_de_brujin(mul_ctor, []))],
+        level_zero())
+
+    # factors_of_prime : forall p, Prime p -> Factors p
+    ty = npi("p", Nat,
+             nimp(napp(nconst("Prime"), nvar("p")),
+                  _factors(nvar("p"))))
+    val = nlam(
+        "p", Nat, nlam(
+            "hp", napp(nconst("Prime"), nvar("p")),
+            napp(nconst("Factors.mul"), nvar("p"), _one(), nvar("hp"),
+                 nconst("Factors.one"))))
+    b.add_theorem("factors_of_prime", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+    # factors_ne_zero : forall n, Factors n -> Not (n = 0)
+    ty = npi("n", Nat,
+             nimp(_factors(nvar("n")),
+                  _not(_eq(nvar("n"), Zero))))
+    motive = nlam("n", Nat,
+                  nlam("t", _factors(nvar("n")),
+                       _not(_eq(nvar("n"), Zero))))
+    case_one = napp(nconst("succ_ne_zero"), Zero)
+    ih = _not(_eq(nvar("m"), Zero))
+    case_mul = nlam(
+        "p", Nat, nlam(
+            "m", Nat, nlam(
+                "hp", napp(nconst("Prime"), nvar("p")), nlam(
+                    "hf", _factors(nvar("m")), nlam(
+                        "ihf", ih,
+                        napp(napp(napp(nconst("mul_ne_zero"),
+                                       nvar("p")), nvar("m")),
+                             napp(nconst("prime_ne_zero"), nvar("p"),
+                                  nvar("hp")), nvar("ihf")))))))
+    rec0 = napp(nconst("Factors.rec"), motive)
+    rec1 = napp(rec0, case_one)
+    rec2 = napp(rec1, case_mul)
+    rec3 = napp(rec2, nvar("n"))
+    val = nlam("n", Nat,
+               nlam("h", _factors(nvar("n")), napp(rec3, nvar("h"))))
+    b.add_theorem("factors_ne_zero", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+
+    # exists_factors : forall n, 1 < n -> Factors n
+    ty = npi("n", Nat, nimp(_lt(_one(), nvar("n")), _factors(nvar("n"))))
+    pred = nlam("n", Nat,
+                nimp(_lt(_one(), nvar("n")), _factors(nvar("n"))))
+    hn_ne_zero = nlam(
+        "hn0", _eq(nvar("n"), Zero),
+        napp(nconst("succ_ne_zero"), _one(),
+             napp(nconst("le_zero"), _succ(_one()),
+                  _subst(nlam("x", Nat, _le(_succ(_one()), nvar("x"))),
+                         nvar("n"), Zero, nvar("hn0"), nvar("hn")))))
+    pred_p = nlam("p", Nat,
+                  _and(napp(nconst("Prime"), nvar("p")),
+                       _dvd(nvar("p"), nvar("n"))))
+    prime_p = _and_left(napp(nconst("Prime"), nvar("p")),
+                        _dvd(nvar("p"), nvar("n")), nvar("hp"))
+    dvd_p_n = _and_right(napp(nconst("Prime"), nvar("p")),
+                         _dvd(nvar("p"), nvar("n")), nvar("hp"))
+    p_ne_zero = napp(nconst("prime_ne_zero"), nvar("p"), prime_p)
+    # p = succ pp
+    pred_pp = nlam("q", Nat, _eq(nvar("p"), _succ(nvar("q"))))
+    pp_ne_zero = nlam(
+        "hpp0", _eq(nvar("pp"), Zero),
+        napp(nconst("prime_ne_one"), nvar("p"), prime_p,
+             _trans(nvar("p"), _succ(nvar("pp")), _one(), nvar("hp_eq"),
+                    _cong(nlam("z", Nat, _succ(nvar("z"))),
+                          nvar("pp"), Zero, nvar("hpp0")))))
+    # n = p * k
+    pred_k = nlam("k", Nat, _eq(nvar("n"), _mul(nvar("p"), nvar("k"))))
+    k_ne_zero = nlam(
+        "hk0", _eq(nvar("k"), Zero),
+        napp(hn_ne_zero,
+             _trans(nvar("n"), _mul(nvar("p"), nvar("k")), Zero,
+                    nvar("hk"),
+                    _cong(nlam("z", Nat, _mul(nvar("p"), nvar("z"))),
+                          nvar("k"), Zero, nvar("hk0")))))
+    le_k_add = napp(nconst("le_add_left"), _mul(nvar("pp"), nvar("k")),
+                    nvar("k"))
+    le_k_mul_succ = _subst(
+        nlam("z", Nat, _le(nvar("k"), nvar("z"))),
+        _add(_mul(nvar("pp"), nvar("k")), nvar("k")),
+        _mul(_succ(nvar("pp")), nvar("k")),
+        _sym(_mul(_succ(nvar("pp")), nvar("k")),
+             _add(_mul(nvar("pp"), nvar("k")), nvar("k")),
+             napp(nconst("succ_mul"), nvar("pp"), nvar("k"))),
+        le_k_add)
+    h_succ_p = _cong(nlam("z", Nat, _mul(nvar("z"), nvar("k"))),
+                     _succ(nvar("pp")), nvar("p"),
+                     _sym(nvar("p"), _succ(nvar("pp")), nvar("hp_eq")))
+    k_le_pk = _subst(nlam("z", Nat, _le(nvar("k"), nvar("z"))),
+                     _mul(_succ(nvar("pp")), nvar("k")),
+                     _mul(nvar("p"), nvar("k")), h_succ_p,
+                     le_k_mul_succ)
+    k_le_n = _subst(nlam("z", Nat, _le(nvar("k"), nvar("z"))),
+                    _mul(nvar("p"), nvar("k")), nvar("n"),
+                    _sym(nvar("n"), _mul(nvar("p"), nvar("k")),
+                         nvar("hk")),
+                    k_le_pk)
+    h1 = _trans(nvar("n"), _mul(nvar("p"), nvar("k")),
+                _mul(nvar("p"), nvar("n")), nvar("hk"),
+                _cong(nlam("z", Nat, _mul(nvar("p"), nvar("z"))),
+                      nvar("k"), nvar("n"), nvar("hkn")))
+    h_pn = _cong(nlam("z", Nat, _mul(nvar("z"), nvar("n"))),
+                 nvar("p"), _succ(nvar("pp")), nvar("hp_eq"))
+    h2 = _trans(
+        _add(_mul(nvar("pp"), nvar("n")), nvar("n")),
+        _mul(_succ(nvar("pp")), nvar("n")), nvar("n"),
+        _sym(_mul(_succ(nvar("pp")), nvar("n")),
+             _add(_mul(nvar("pp"), nvar("n")), nvar("n")),
+             napp(nconst("succ_mul"), nvar("pp"), nvar("n"))),
+        _trans(_mul(_succ(nvar("pp")), nvar("n")),
+               _mul(nvar("p"), nvar("n")), nvar("n"),
+               _sym(_mul(nvar("p"), nvar("n")),
+                    _mul(_succ(nvar("pp")), nvar("n")), h_pn),
+               _sym(nvar("n"), _mul(nvar("p"), nvar("n")), h1)))
+    h3 = _trans(_add(nvar("n"), _mul(nvar("pp"), nvar("n"))),
+                _add(_mul(nvar("pp"), nvar("n")), nvar("n")),
+                _add(nvar("n"), Zero),
+                napp(nconst("add_comm"), nvar("n"),
+                     _mul(nvar("pp"), nvar("n"))),
+                _trans(_add(_mul(nvar("pp"), nvar("n")), nvar("n")),
+                       nvar("n"), _add(nvar("n"), Zero),
+                       h2, _sym(_add(nvar("n"), Zero), nvar("n"),
+                               napp(nconst("add_zero"), nvar("n")))))
+    h4 = napp(napp(napp(napp(nconst("add_left_cancel"), nvar("n")),
+                       _mul(nvar("pp"), nvar("n"))), Zero), h3)
+    k_ne_n = nlam(
+        "hkn", _eq(nvar("k"), nvar("n")),
+        _or_elim(
+            _eq(nvar("pp"), Zero), _eq(nvar("n"), Zero), FalseC,
+            nlam("hpp0", _eq(nvar("pp"), Zero),
+                 napp(nconst("prime_ne_one"), nvar("p"), prime_p,
+                      _trans(nvar("p"), _succ(nvar("pp")), _one(),
+                             nvar("hp_eq"),
+                             _cong(nlam("z", Nat, _succ(nvar("z"))),
+                                   nvar("pp"), Zero, nvar("hpp0"))))),
+            nlam("hn0", _eq(nvar("n"), Zero), napp(hn_ne_zero, nvar("hn0"))),
+            napp(napp(nconst("mul_eq_zero"), nvar("pp")), nvar("n"), h4)))
+    k_lt_n = napp(napp(napp(nconst("lt_of_le_ne"), nvar("k")), nvar("n")),
+                  k_le_n, k_ne_n)
+    factors_one = _subst(
+        nlam("z", Nat, _factors(nvar("z"))),
+        _one(), nvar("k"),
+        _sym(nvar("k"), _one(), nvar("k_eq_one")),
+        nconst("Factors.one"))
+    lt_1_k = napp(napp(napp(nconst("lt_of_le_ne"), _one()), nvar("k")),
+                  napp(nconst("le_one_of_pos"), nvar("k"), k_ne_zero),
+                  nlam("h1k", _eq(_one(), nvar("k")),
+                       napp(nvar("k_ne_one"),
+                            _sym(_one(), nvar("k"), nvar("h1k")))))
+    factors_k_h = napp(napp(napp(nvar("H"), nvar("k")), k_lt_n), lt_1_k)
+    factors_k = _or_elim(
+        _eq(nvar("k"), _one()), _not(_eq(nvar("k"), _one())),
+        _factors(nvar("k")),
+        nlam("k_eq_one", _eq(nvar("k"), _one()), factors_one),
+        nlam("k_ne_one", _not(_eq(nvar("k"), _one())), factors_k_h),
+        napp(napp(nconst("eq_dec"), nvar("k")), _one()))
+    factors_pk = napp(nconst("Factors.mul"), nvar("p"), nvar("k"),
+                      prime_p, factors_k)
+    factors_n = _subst(nlam("z", Nat, _factors(nvar("z"))),
+                       _mul(nvar("p"), nvar("k")), nvar("n"),
+                       _sym(nvar("n"), _mul(nvar("p"), nvar("k")),
+                            nvar("hk")),
+                       factors_pk)
+    pp_body = _exists_elim(pred_pp, _factors(nvar("n")), factors_n,
+                           nvar("hpp"), w_name="pp", h_name="hp_eq")
+    p_zero = nlam(
+        "hp0", _eq(nvar("p"), Zero),
+        _false_elim(_factors(nvar("n")), napp(p_ne_zero, nvar("hp0"))))
+    k_body = _or_elim(
+        _eq(nvar("p"), Zero), _exists(pred_pp), _factors(nvar("n")),
+        p_zero, nlam("hpp", _exists(pred_pp), pp_body),
+        _nat_cases(nvar("p")))
+    n_body = _exists_elim(pred_k, _factors(nvar("n")), k_body, dvd_p_n,
+                          w_name="k", h_name="hk")
+    step = nlam(
+        "n", Nat, nlam(
+            "H", npi("m", Nat,
+                     nimp(_lt(nvar("m"), nvar("n")),
+                          napp(pred, nvar("m")))),
+            nlam(
+                "hn", _lt(_one(), nvar("n")),
+                _exists_elim(
+                    pred_p, _factors(nvar("n")), n_body,
+                    napp(napp(nconst("exists_prime_dvd"), nvar("n")),
+                         nvar("hn")),
+                    w_name="p", h_name="hp"))))
+    val = nlam(
+        "n", Nat,
+        napp(napp(napp(nconst("strong_ind"), pred), step), nvar("n")))
+    b.add_theorem("exists_factors", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+
+def _declare_small_primes(env: Environment, b: TermBuilder) -> None:
+    def _num(n):
+        r = Zero
+        for _ in range(n):
+            r = _succ(r)
+        return r
+
+    # prime_two : Prime 2
+    hpd_two = napp(napp(nconst("exists_prime_dvd"), _num(2)),
+                   napp(nconst("le_refl"), _num(2)))
+    pred_two = nlam("p", Nat,
+                    _and(napp(nconst("Prime"), nvar("p")),
+                         _dvd(nvar("p"), _num(2))))
+    prime_p2 = _and_left(napp(nconst("Prime"), nvar("__w")),
+                         _dvd(nvar("__w"), _num(2)), nvar("__hw"))
+    dvd_p_2 = _and_right(napp(nconst("Prime"), nvar("__w")),
+                         _dvd(nvar("__w"), _num(2)), nvar("__hw"))
+    p_le_2 = napp(napp(napp(nconst("dvd_le"), nvar("__w")), _num(2)),
+                  dvd_p_2, napp(nconst("succ_ne_zero"), _num(1)))
+    le_2_p = napp(nconst("prime_gt_one"), nvar("__w"), prime_p2)
+    p_eq_2 = napp(napp(nconst("le_antisymm"), nvar("__w")), _num(2),
+                  p_le_2, le_2_p)
+    prime_two_val = _exists_elim(
+        pred_two, napp(nconst("Prime"), _num(2)),
+        _subst(nlam("z", Nat, napp(nconst("Prime"), nvar("z"))),
+               nvar("__w"), _num(2), p_eq_2, prime_p2),
+        hpd_two)
+    b.add_theorem("prime_two",
+                  to_de_brujin(napp(nconst("Prime"), _num(2)), []),
+                  to_de_brujin(prime_two_val, []))
+
+    # prime_three : Prime 3  (a prime divisor of 3 is 2 or 3; 2 | 3 is absurd)
+    hpd_three = napp(napp(nconst("exists_prime_dvd"), _num(3)),
+                     napp(nconst("le_step"), _num(2), _num(2),
+                          napp(nconst("le_refl"), _num(2))))
+    pred_three = nlam("p", Nat,
+                      _and(napp(nconst("Prime"), nvar("p")),
+                           _dvd(nvar("p"), _num(3))))
+    prime_p3 = _and_left(napp(nconst("Prime"), nvar("__w")),
+                         _dvd(nvar("__w"), _num(3)), nvar("__hw"))
+    dvd_p_3 = _and_right(napp(nconst("Prime"), nvar("__w")),
+                         _dvd(nvar("__w"), _num(3)), nvar("__hw"))
+    p_le_3 = napp(napp(napp(nconst("dvd_le"), nvar("__w")), _num(3)),
+                  dvd_p_3, napp(nconst("succ_ne_zero"), _num(2)))
+    le_2_p3 = napp(nconst("prime_gt_one"), nvar("__w"), prime_p3)
+    p_eq_2 = napp(napp(nconst("le_antisymm"), nvar("__w")), _num(2),
+                  nvar("hle"), le_2_p3)
+    two_dvd_three = _subst(nlam("z", Nat, _dvd(nvar("z"), _num(3))),
+                          nvar("__w"), _num(2), p_eq_2, dvd_p_3)
+    le_2_3 = napp(nconst("le_step"), _num(2), _num(2),
+                  napp(nconst("le_refl"), _num(2)))
+    two_dvd_one = napp(
+        napp(napp(napp(napp(nconst("dvd_sub"), _num(2)), _num(3)),
+                  _num(2)),
+             napp(nconst("prime_ne_zero"), _num(2), nconst("prime_two"))),
+        two_dvd_three,
+        napp(nconst("dvd_refl"), _num(2)),
+        le_2_3)
+    two_eq_one = napp(nconst("dvd_one"), _num(2), two_dvd_one)
+    branch_two = nlam(
+        "hle", _le(nvar("__w"), _num(2)),
+        _false_elim(
+            napp(nconst("Prime"), _num(3)),
+            napp(nconst("prime_ne_one"), _num(2), nconst("prime_two"),
+                 two_eq_one)))
+    branch_three = nlam(
+        "hp3", _eq(nvar("__w"), _num(3)),
+        _subst(nlam("z", Nat, napp(nconst("Prime"), nvar("z"))),
+               nvar("__w"), _num(3), nvar("hp3"), prime_p3))
+    prime_three_val = _exists_elim(
+        pred_three, napp(nconst("Prime"), _num(3)),
+        _or_elim(_le(nvar("__w"), _num(2)), _eq(nvar("__w"), _num(3)),
+                 napp(nconst("Prime"), _num(3)),
+                 branch_two, branch_three,
+                 napp(napp(nconst("le_succ_cases"), nvar("__w")), _num(2),
+                      p_le_3)),
+        hpd_three)
+    b.add_theorem("prime_three",
+                  to_de_brujin(napp(nconst("Prime"), _num(3)), []),
+                  to_de_brujin(prime_three_val, []))
+
+
 def declare_primes(env: Environment) -> None:
     """Declare the number-theory vocabulary and prove Euclid's theorem."""
     b = TermBuilder(env)
@@ -3573,4 +3869,6 @@ def declare_primes(env: Environment) -> None:
     _declare_sub_lemmas(env, b)
     _declare_least_search(env, b)
     _declare_euclid_lemma(env, b)
+    _declare_factors(env, b)
+    _declare_small_primes(env, b)
     _declare_factor_list(env, b)

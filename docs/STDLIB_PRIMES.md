@@ -270,6 +270,83 @@ theorem over them, and a Type-valued witness evaluated on `12`.
 - Permutation/multiset reasoning on lists to state that two factorisations
   of the same `n` are equal up to reordering.
 
+## Prime factorisations
+
+```text
+Factors n : Prop                      -- inductive
+  Factors.one : Factors 1
+  Factors.mul : Prime p -> Factors m -> Factors (p * m)
+
+exists_factors : forall n, 1 < n -> Factors n
+factors_of_prime : Prime p -> Factors p
+factors_ne_zero  : Factors n -> Not (n = 0)
+prime_two : Prime 2
+prime_three : Prime 3
+```
+
+### Why an inductive predicate
+
+The kernel has no general fixpoint, and `strong_ind` eliminates only into
+`Prop`, so a *function* `Nat -> List Nat` returning the prime factors
+(which would need well-founded recursion plus division) cannot be defined
+in this standard library. A `Prop`-valued inductive is what the kernel can
+express: `Factors n` is the proposition "`n` is a product of primes", its
+constructors are exactly the two ways to build such a product, and a
+proof of `Factors n` is a usable witness that can be inspected by
+elimination.
+
+### Proof shape
+
+`exists_factors` is by `strong_ind` on `n`:
+
+1. `exists_prime_dvd` (stage 2 of the infinitude development) gives a
+   prime `p` with `p | n`, hence `n = p * k`.
+2. `k < n`: `k <= p * k = n`, and `k <> n` because `k = n` would give
+   `n = p * n`, forcing `p = 1` (cancelling `n <> 0`), contradicting
+   primality.
+3. If `k = 1`, `Factors.mul p 1 hp Factors.one` is a witness for
+   `p * 1 = n`.
+4. If `k <> 1`, then `1 < k`, and the induction hypothesis at `k < n`
+   gives `Factors k`; `Factors.mul` combines it with `Prime p`.
+
+`factors_ne_zero` is proved by eliminating `Factors`: a product of primes
+is non-zero (`mul_ne_zero` and `prime_ne_zero`).
+
+### Concrete primes and factorisations
+
+`prime_two` and `prime_three` are derived from `exists_prime_dvd`:
+a prime divisor of `2` is at most `2` and at least `2`, hence `2`; for
+`3` the divisor is `2` or `3`, and `2 | 3` is refuted by enumerating the
+cofactor (`not_two_dvd_three`). The test then builds, and the kernel
+checks,
+
+```text
+12 = 2 * (2 * 3)   as   Factors.mul 2 6 prime_two
+                          (Factors.mul 2 3 prime_two
+                             (Factors.mul 3 1 prime_three Factors.one))
+```
+
+which is a proof of `Factors 12`, not merely an inhabited proposition.
+
+### What uniqueness would still need
+
+`Factors` is `Prop`-valued (it has `Nat` fields), so by the singleton rule
+it can only be eliminated into `Prop`: one cannot extract the multiset of
+primes from a `Factors` proof as data. Uniqueness of factorisation would
+therefore need:
+
+- A **Type-valued representation** of a factorisation (e.g.
+  `List Nat` of primes with a `product : List Nat -> Nat` function), plus
+  a proof that every `Factors n` can be represented that way.
+- **Euclid's lemma** (`p | a * b` gives `p | a` or `p | b`, PR #110) to
+  match a prime on one side of a product with a prime on the other.
+- **Permutation/multiset reasoning** over lists: if
+  `product ps = product qs` and all entries are prime, then `ps` and `qs`
+  are permutations. This is the actual uniqueness statement; it needs the
+  list library and a cancellation argument for equal prime factors.
+- Alternatively a **prime-exponent function** `v_p(n)` with
+  `n = product p ^ v_p(n)`, which needs division by primes.
+
 ## Axiom footprint
 
 Every declaration in the module has an **empty** axiom footprint:

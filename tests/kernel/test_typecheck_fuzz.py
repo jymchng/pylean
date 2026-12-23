@@ -124,7 +124,7 @@ def _sites(e):
     return sites
 
 
-def _mutate(e, rng, const_names):
+def _mutate(e, rng, const_names, tc=None):
     """Apply one random mutation.  Returns ``(mutant, description)``."""
     op, path = rng.choice(_sites(e))
     node = _node_at(e, path)
@@ -136,7 +136,22 @@ def _mutate(e, rng, const_names):
                 "swap bound var %d -> %d at %r" % (node.index, new, path))
 
     if op == "const":
-        name = rng.choice([n for n in const_names if n != node.name])
+        pool = [n for n in const_names if n != node.name]
+        rng.shuffle(pool)
+        name = pool[0]
+        if tc is not None:
+            # a replacement with the *same* type would still be a valid
+            # proof (e.g. an alias theorem), so prefer a different type:
+            # the mutant is then genuinely ill-typed and must be rejected
+            for cand in pool:
+                try:
+                    same = tc.is_def_eq(tc.infer(Const(cand)),
+                                        tc.infer(Const(node.name)))
+                except KernelError:
+                    same = False
+                if not same:
+                    name = cand
+                    break
         return (_replace(e, path, lambda n: Const(name)),
                 "change Const %s -> %s at %r" % (node.name, name, path))
 
@@ -199,7 +214,7 @@ def _run_fuzz(env, seed=SEED, per_decl=MUTANTS_PER_DECL):
         # stream independent of the corpus size.
         rng = random.Random("%d:%s" % (seed, decl.name))
         for i in range(per_decl):
-            mutant, description = _mutate(decl.value, rng, const_names)
+            mutant, description = _mutate(decl.value, rng, const_names, tc)
             try:
                 tc.check_proof(mutant, decl.type)
             except KernelError:

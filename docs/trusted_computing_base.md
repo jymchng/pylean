@@ -13,19 +13,21 @@ src/pylean/kernel/
 ├── substitution.py    de Bruijn lifting and substitution
 ├── context.py         local contexts
 ├── environment.py     declaration store
+├── errors.py          KernelError and its structured data
 ├── reduction.py       beta/delta/iota/zeta
 ├── conversion.py      definitional equality
 ├── typecheck.py       bidirectional typing, final gate
 ├── inductives.py      inductive declarations and recursors
 ├── recursion.py       rejects direct self-reference
-└── certificates.py    certificate re-validation
+├── certificates.py    certificate re-validation
+└── __init__.py        the public kernel surface
 src/pylean/version.py  KERNEL_VERSION
 ```
 
 The kernel imports the Python standard library and other kernel modules.
 The only cross-package import is
-`pylean.elaboration.metavariables.MetaContext`, which conversion uses to
-assign metavariables during elaboration. That module is data-only
+`pylean.elaboration.metavariables.MetaContext`, which conversion and type
+checking use to assign metavariables during elaboration. That module is data-only
 (assignment tables and an occurs check) and is not able to declare a
 theorem. A proof term containing an unassigned metavariable is rejected by
 the kernel.

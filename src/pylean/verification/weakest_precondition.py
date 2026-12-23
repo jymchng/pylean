@@ -263,6 +263,11 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         outer = loop.ambient if loop is not None else BoolVal(True)
         ambient = simplify(And(outer, inv))
         inner = _Loop(inv, Q, ambient)
+        # The body is analysed with the invariant as its own postcondition
+        # (that is what `continue` re-establishes), but `post` is handed down
+        # unchanged as well: a `return` written inside the loop leaves the
+        # *function*, so it is checked against the function postcondition, not
+        # against the invariant it happens to satisfy.
         body_wp = _wp_seq(stmt.body, inv, obligations, inner, post)
 
         # initialization: the invariant has to hold on entry.  The formula is

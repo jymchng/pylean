@@ -603,6 +603,32 @@ def early_return_keeps_invariant(x: int) -> int:
     return x
 
 
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 0)
+def loop_return_breaks_post(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i = i + 1
+        if i == 1:
+            return 5
+    return 0
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 0)
+def loop_return_keeps_post(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i = i + 1
+        if i == 1:
+            return 0
+    return 0
+
+
 class TestLambdaTranslation:
     def test_lambda_body_expr_finds_the_lambda(self):
         body = vc._lambda_body_expr(increment.__pylean_requires__[0])
@@ -1261,6 +1287,34 @@ class TestVerifyProgram:
                    for o in report.obligations)
         assert "UNVERIFIED (solver)" in report.render()
 
+    def test_solver_status_naming_the_backend_is_canonicalised(self):
+        """A discharger may spell the backend in its status; the report
+        keeps the canonical status and records the backend beside it."""
+        def solver_discharger(formula):
+            return ("UNVERIFIED (solver: z3)",
+                    "the solver answered unsat; no certificate reconstruction",
+                    [])
+
+        report = verify_program(wrong, discharger=solver_discharger)
+        obligation = report.obligations[0]
+        assert obligation.status == "UNVERIFIED (solver)"
+        assert obligation.backend == "z3"
+        assert obligation.reason.startswith("the solver answered unsat")
+        text = report.render()
+        assert "[UNVERIFIED (solver: z3)]" in text
+        assert "no certificate reconstruction" in text
+
+    def test_solver_backend_may_be_the_fourth_answer_element(self):
+        def solver_discharger(formula):
+            return ("UNVERIFIED (solver)", "no certificate reconstruction",
+                    [], "stub")
+
+        report = verify_program(wrong, discharger=solver_discharger)
+        obligation = report.obligations[0]
+        assert obligation.status == "UNVERIFIED (solver)"
+        assert obligation.backend == "stub"
+        assert "[UNVERIFIED (solver: stub)]" in report.render()
+
     def test_custom_discharger_axioms_are_deduplicated(self):
         def stub_discharger(formula):
             return ("VERIFIED", "ok", ["ax_b", "ax_a", "ax_b"])
@@ -1522,7 +1576,22 @@ class TestReports:
         assert obligation.detail == ""
         assert obligation.kind == "postcondition"
         assert obligation.formula == BoolVal(True)
-        assert obligation.status == "VERIFIED"
+
+    def test_solver_label_names_the_backend(self):
+        obligation = Obligation("postcondition", BoolVal(True),
+                                "UNVERIFIED (solver)", backend="z3")
+        assert obligation.solver_label == "UNVERIFIED (solver: z3)"
+
+    def test_solver_label_without_a_backend_is_unchanged(self):
+        obligation = Obligation("postcondition", BoolVal(True),
+                                "UNVERIFIED (solver)")
+        assert obligation.solver_label == "UNVERIFIED (solver)"
+
+    def test_kernel_and_failed_labels_are_unchanged(self):
+        assert Obligation("k", BoolVal(True),
+                          "VERIFIED").solver_label == "VERIFIED"
+        assert Obligation("k", BoolVal(True),
+                          "FAILED").solver_label == "FAILED"
 
     def test_empty_report_is_neither_verified_nor_partial(self):
         report = VerificationReport("f")
@@ -1724,3 +1793,30 @@ class TestObligationOrder:
         obs = [Obligation("zeta", BoolVal(True), "FAILED"),
                Obligation("alpha", BoolVal(True), "FAILED")]
         assert [o.kind for o in vc.order_obligations(obs)] == ["zeta", "alpha"]
+# a `return` inside a loop body leaves the function
+# ---------------------------------------------------------------------------
+
+class TestReturnInsideLoop:
+    """The loop invariant is the loop's postcondition, not the function's.
+
+    A `return` in the body is an exit from the function, so it is checked
+    against `@ensures`; the pair below is a return that satisfies the invariant
+    (`i >= 0`) but not the postcondition, and its fixed counterpart.
+    """
+
+    def test_a_return_that_satisfies_the_invariant_but_not_the_postcondition_is_failed(self):
+        report = verify_program(loop_return_breaks_post)
+        assert report.verified is False
+        preserve = [o for o in report.obligations
+                    if o.kind.startswith("loop invariant preservation")]
+        assert len(preserve) == 1
+        assert preserve[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_a_return_that_satisfies_the_postcondition_verifies(self):
+        report = verify_program(loop_return_keeps_post)
+        assert report.verified is True
+        preserve = [o for o in report.obligations
+                    if o.kind.startswith("loop invariant preservation")]
+        assert len(preserve) == 1
+        assert preserve[0].status == "VERIFIED"

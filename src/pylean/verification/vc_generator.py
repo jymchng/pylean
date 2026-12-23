@@ -562,6 +562,18 @@ class Obligation:
     formula: Sym
     status: str          # VERIFIED | UNVERIFIED (solver) | FAILED
     detail: str = ""
+    # A solver answer is not a proof: the backend that answered and the
+    # one-line reason the answer is not one are kept beside the canonical
+    # status, so a reader knows what to install or trust instead of guessing.
+    backend: str = ""
+    reason: str = ""
+
+    @property
+    def solver_label(self) -> str:
+        """The status as the report renders it: the backend named, if any."""
+        if self.status == "UNVERIFIED (solver)" and self.backend:
+            return "UNVERIFIED (solver: %s)" % self.backend
+        return self.status
 
 
 @dataclass
@@ -586,7 +598,7 @@ class VerificationReport:
                  "Function: " + self.function, "",
                  "Obligations:"]
         for o in self.obligations:
-            lines.append("  [%s] %s: %s" % (o.status, o.kind,
+            lines.append("  [%s] %s: %s" % (o.solver_label, o.kind,
                                             to_string(o.formula)))
             if o.detail:
                 lines.append("         " + o.detail)
@@ -765,12 +777,53 @@ def verify_program(f: Callable,
     report = VerificationReport(f.__name__, obligations)
     used_axioms: List[str] = []
     for o in obligations:
-        status, detail, axioms = discharger(o.formula)
-        o.status = status
-        o.detail = detail
-        used_axioms.extend(axioms)
+        used_axioms.extend(_record_answer(o, discharger(o.formula)))
     report.used_axioms = sorted(set(used_axioms))
     return report
+
+
+# The canonical status of an answer that came from a solver backend. The
+# backend itself is kept apart (Obligation.backend) so every consumer compares
+# one spelling of the status.
+_SOLVER_PREFIX = "UNVERIFIED (solver"
+
+
+def _record_answer(o: Obligation, answer) -> List[str]:
+    """Store one discharger answer on ``o`` and return its axioms.
+
+    A discharger returns ``(status, detail, axioms)``; it may add a fourth
+    element naming the solver backend, or spell it in the status
+    (``UNVERIFIED (solver: z3)``).  Either way the status is canonicalised to
+    ``UNVERIFIED (solver)`` and the backend plus the reason are recorded beside
+    it, which is what makes the report and the JSON say *why* a solver answer is
+    not a proof.
+    """
+    if len(answer) >= 4:
+        status, detail, axioms, backend = (answer[0], answer[1], answer[2],
+                                           answer[3])
+    else:
+        status, detail, axioms = answer[0], answer[1], answer[2]
+        backend = ""
+    if status.startswith(_SOLVER_PREFIX):
+        if not backend:
+            backend = _solver_backend(status)
+        status = "UNVERIFIED (solver)"
+        o.backend = backend
+        o.reason = detail
+    o.status = status
+    o.detail = detail
+    return axioms
+
+
+def _solver_backend(status: str) -> str:
+    """The backend a status spells as ``UNVERIFIED (solver: NAME)``, or ""."""
+    rest = status[len(_SOLVER_PREFIX):].strip()
+    if not rest.startswith(":"):
+        return ""
+    rest = rest[1:].strip()
+    if rest.endswith(")"):
+        rest = rest[:-1]
+    return rest.strip()
 
 
 def _conjoin(props: List[Sym]) -> Sym:

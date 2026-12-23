@@ -289,6 +289,27 @@ def bad_init_loop(n: int) -> int:
 
 @contract
 @requires(lambda n: n >= 0)
+@ensures(lambda n, result: result >= 0)
+def loop_exit_from_invariant(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i = i + 1
+    return i
+
+
+@contract
+@ensures(lambda n, result: result == n)
+def loop_exit_not_implied(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i = i + 1
+    return i
+
+
+@contract
+@requires(lambda n: n >= 0)
 @ensures(lambda result: result >= 0)
 def sum_range(n: int) -> int:
     total = 0
@@ -1268,9 +1289,32 @@ class TestVerifyProgram:
         assert [o.kind for o in report.obligations] == [
             "loop invariant initialization (line 7)",
             "loop invariant preservation (line 7)",
+            "loop exit (line 7)",
             "postcondition"]
         assert all(o.status == "VERIFIED" for o in report.obligations)
         assert "Result:  VERIFIED" in report.render()
+
+    def test_loop_exit_obligation_uses_the_invariant(self):
+        """The postcondition only follows from I and not C, and the exit
+        obligation assumes both, so the loop verifies."""
+        report = verify_program(loop_exit_from_invariant)
+        assert report.verified is True
+        exit_obl = [o for o in report.obligations
+                    if o.kind.startswith("loop exit")]
+        assert len(exit_obl) == 1
+        assert exit_obl[0].status == "VERIFIED"
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_loop_exit_obligation_that_does_not_follow_is_failed(self):
+        """`i >= 0 and not (i < n)` does not give `i == n`: FAILED, and the
+        report is never VERIFIED."""
+        report = verify_program(loop_exit_not_implied)
+        assert report.verified is False
+        exit_obl = [o for o in report.obligations
+                    if o.kind.startswith("loop exit")]
+        assert len(exit_obl) == 1
+        assert exit_obl[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
 
     def test_loop_with_false_invariant_on_entry_is_not_verified(self):
         """`i >= 5` after `i = 0` fails initialization; even though

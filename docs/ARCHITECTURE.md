@@ -81,6 +81,13 @@ invalidated by the same mutation counter (`remove` included, and copied by
 noise (about 1.8 / 1.3-1.8 / 2.0 ms for 10,000 calls, before and after);
 the benchmark is stdlib-only and lives in `scripts/bench.py`.
 
+Strict positivity is pinned in `tests/kernel/test_inductives.py`: an occurrence
+of the inductive in the domain of a function-typed constructor field
+(`Bad.mk : (Bad -> Nat) -> Bad`) and a nested occurrence inside another type
+constructor's argument (`Nested.mk : Maybe Nested -> Nested`) both raise
+`PositiveOccurrenceError` with the kernel's message, while a direct recursive
+argument (`Tree.node : Tree -> Tree`) is accepted.
+
 The environment is append-only and imports are idempotent: admitting a
 declaration that is identical to the one already stored (same class, universe
 parameters, type and value) is a no-op that returns the stored declaration and

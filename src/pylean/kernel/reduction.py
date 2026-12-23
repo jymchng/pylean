@@ -45,6 +45,14 @@ from pylean.kernel.universes import substitute_levels
 DEFAULT_FUEL = 200_000
 
 
+def _mentions(e: Expr, name: str) -> bool:
+    """Whether ``e`` contains the constant ``name``."""
+    for node, _ in e._walk_with_depth():
+        if isinstance(node, Const) and node.name == name:
+            return True
+    return False
+
+
 class ReductionError(KernelError):
     """Raised when reduction runs out of fuel or encounters an inconsistent
     environment.
@@ -201,11 +209,91 @@ class Reducer:
                     ctor_args, params, motives, methods))
         else:
             for pos in ctor_decl.recursive_fields:
-                result = App(result, self._recursive_call(
-                    Const(rec.name, rec_levels), ctor_decl, pos,
-                    ctor_args, params, motives, methods))
+                domain = self._field_type(ctor_decl, pos, ctor_args)
+                d_head, d_args = unfold_app(domain)
+                if (isinstance(d_head, Const) and d_head.name == "List"
+                        and len(d_args) == 1
+                        and _mentions(d_args[0], ctor_decl.induct)):
+                    result = App(result, self._nested_fold_value(
+                        rec, head, ctor_decl, pos, ctor_args, params,
+                        motives, methods, domain))
+                else:
+                    result = App(result, self._recursive_call(
+                        Const(rec.name, rec_levels), ctor_decl, pos,
+                        ctor_args, params, motives, methods))
         self._tick(target)
         return result
+
+    def _nested_fold_value(self, rec: RecursorDecl, head: Const,
+                           ctor: ConstructorDecl, pos: int,
+                           ctor_args: List[Expr], params: List[Expr],
+                           motives: List[Expr], methods: List[Expr],
+                           domain: Expr) -> Expr:
+        """The induction hypothesis for a ``List elem`` field: a fold that
+        carries the motive for every element, built with ``List.rec``.
+
+        ``fun C f z => List.rec z (fun h t ih => f h (rec h) ih) children``
+
+        so ``f`` sees each element together with its recursive result.
+        """
+        from pylean.kernel.substitution import lift as _lift
+        from pylean.kernel.universes import level_zero, level_one
+
+        ind = self.env.get(ctor.induct)
+        num_params = ind.num_params
+        children = ctor_args[num_params + pos]
+        _lh, largs = unfold_app(domain)
+        elem = largs[0]
+        param_level = level_zero() if ind.is_prop else level_one()
+        if len(head.levels) > len(ind.levels):
+            motive_level = head.levels[-1]
+        else:
+            motive_level = level_zero()
+        motive = motives[0]
+        list_ty = app_n(Const("List", (param_level,)), [elem])
+        list_rec = Const("List.rec", (param_level, motive_level))
+        _eh, eargs = unfold_app(elem)
+        elem_idx = eargs[num_params:]
+
+        def f_type(k: int) -> Expr:
+            # k outer local binders (C is the outermost)
+            return Pi("__h", _lift(elem, k),
+                      Pi("__ph", app_n(_lift(motive, k + 1), [Var(0)]),
+                         Pi("__acc", Var(k + 1), Var(k + 2))))
+
+        def body(k: int) -> Expr:
+            # k == 3: z = Var(0), f = Var(1), C = Var(2)
+            a = _lift(elem, k)
+            motive_list = Lam("__l", _lift(list_ty, k), Var(k))
+            case_nil = Var(0)
+            h_dom = _lift(elem, k)
+            t_dom = _lift(list_ty, k + 1)
+            ih_dom = Var(k + 1)
+            r_h = app_n(
+                Const(rec.name, head.levels),
+                [_lift(x, k + 3) for x in
+                 list(params) + list(motives) + list(methods)]
+                + [_lift(x, k + 3) for x in elem_idx]
+                + [Var(2)])
+            cons_body = App(App(App(Var(k + 1), Var(2)), r_h), Var(0))
+            case_cons = Lam("__h", h_dom,
+                            Lam("__t", t_dom,
+                                Lam("__ih", ih_dom, cons_body)))
+            return app_n(list_rec,
+                         [a, motive_list, case_nil, case_cons,
+                          _lift(children, k)])
+
+        specs = [("__C", lambda k: Sort(motive_level)),
+                 ("__f", f_type),
+                 ("__z", lambda k: Var(k - 1))]
+
+        def build(k: int) -> Expr:
+            if k == len(specs):
+                return body(k)
+            name, dom = specs[k]
+            return Lam(name, dom(k), build(k + 1))
+
+        return build(0)
 
     def _recursive_call(self, rec_const: Const, ctor: ConstructorDecl,
                         pos: int, ctor_args: List[Expr],

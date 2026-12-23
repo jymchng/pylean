@@ -77,9 +77,9 @@ def test_nested_occurrence_rejected():
     """An occurrence inside another type constructor's argument is nested.
 
     `Nested.mk : Maybe Nested -> Nested` is the `Ind T := mk (List T)` shape:
-    the recursive occurrence is not the head of the field, and a container
-    that stores its argument (positively) would still let the recursion slip
-    through a type the kernel does not inspect, so it is rejected by message.
+    the recursive occurrence is not the head of the field.  The kernel builds
+    an IH through ``List`` only, so a container it does not map is rejected by
+    name rather than given an eliminator that would not compute.
     """
     env = Environment()
     _maybe(env)
@@ -88,8 +88,8 @@ def test_nested_occurrence_rejected():
         declare_inductive(env, "Nested", (), [], [],
                           [("Nested.mk", ctor)], level_one())
     assert str(excinfo.value) == (
-        "constructor Nested.mk: recursive occurrence of Nested in field 'm' "
-        "is not strictly positive")
+        "constructor Nested.mk: nested recursive occurrence of Nested inside "
+        "Maybe is not supported; only List nests")
 
 
 def test_positive_recursive_field_accepted():

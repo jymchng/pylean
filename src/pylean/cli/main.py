@@ -153,9 +153,15 @@ def _kind_and_line(kind: str):
     return kind[:at], int(digits)
 
 
-def _obligation_payload(o) -> dict:
-    """One obligation in the --json report, with its attribution as data."""
+def _obligation_payload(o, line_offset: int = 0) -> dict:
+    """One obligation in the --json report, with its attribution as data.
+
+    ``line_offset`` is ``_line_offset``'s: the recorded line is relative to the
+    function's source block, and the payload names the line in the file.
+    """
     kind, loop_line = _kind_and_line(o.kind)
+    if loop_line is not None:
+        loop_line = loop_line + line_offset
     return {
         "kind": kind,
         "loop_line": loop_line,
@@ -764,6 +770,35 @@ def cmd_normalize(args) -> int:
     return 0
 
 
+def _source_lines(path: str):
+    """The verified file's lines, for the report's source attribution.
+
+    Returns None when the file cannot be read: the report is still printed,
+    just without the `line N:` text it would add under a FAILED obligation.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().splitlines()
+    except OSError:
+        return None
+
+
+def _line_offset(fn) -> int:
+    """Where ``fn``'s source block starts in its file, as a 0-based offset.
+
+    The verifier translates ``inspect.getsource(fn)`` - the function and its
+    decorators - so the line numbers it records are relative to that block.
+    The report prints them against the file, so the block's first file line
+    (``inspect.getsourcelines``) is subtracted here, at the one place that
+    knows both.
+    """
+    import inspect
+    try:
+        return inspect.getsourcelines(fn)[1] - 1
+    except (OSError, TypeError):
+        return 0
+
+
 def _verify_file(path: str, as_json: bool, show_path: bool = False) -> int:
     import importlib.util
     from pylean.verification import verify_program
@@ -787,6 +822,7 @@ def _verify_file(path: str, as_json: bool, show_path: bool = False) -> int:
         print("no @contract functions found in " + path)
         return 0
     reports = []
+    offsets = {}
     ok = True
     for fn in targets:
         try:
@@ -797,8 +833,10 @@ def _verify_file(path: str, as_json: bool, show_path: bool = False) -> int:
             ok = False
             continue
         reports.append(report)
+        offset = _line_offset(fn)
+        offsets[report.function] = offset
         if not as_json:
-            print(report.render())
+            print(report.render(_source_lines(path), offset))
             print()
         if not report.verified:
             ok = False
@@ -809,7 +847,8 @@ def _verify_file(path: str, as_json: bool, show_path: bool = False) -> int:
                 "function": r.function,
                 "verified": r.verified,
                 "obligations": [
-                    _obligation_payload(o) for o in r.obligations],
+                    _obligation_payload(o, offsets[r.function])
+                    for o in r.obligations],
             })
         print(json.dumps(payload, indent=2))
     return 0 if ok else 1

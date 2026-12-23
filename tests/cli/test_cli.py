@@ -157,6 +157,24 @@ def increment(x):
     return x + 1
 '''
 
+
+FAILING_LOOP_MODULE = '''\
+from pylean.verification import contract, requires, ensures
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 0)
+def bad_loop(n):
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        if i == 1:
+            break
+        i = i + 1
+    return i
+'''
+
 BROKEN_CONTRACT_MODULE = '''\
 from pylean.verification import contract
 
@@ -1303,8 +1321,9 @@ def test_json_obligations_carry_kind_and_loop_line(tmp_path, capsys):
 
     The human report keeps the joined label, so the two spellings are
     asserted against each other on the same file: the JSON's loop_line is the
-    number the human line carries (the analyzer's own line attribution, not a
-    file line this test would have to re-derive).
+    number the human line carries.  Both are lines of the file (the verifier
+    records them relative to the function's source block, and the CLI maps
+    them back - see _line_offset), which is what makes them usable to a reader.
     """
     import re
 
@@ -1335,6 +1354,56 @@ def test_json_obligations_carry_kind_and_loop_line(tmp_path, capsys):
     for o in obligations:
         assert set(o) == {"kind", "loop_line", "status", "backend", "reason",
                           "formula"}
+
+
+def test_failed_loop_obligation_shows_its_source_line(tmp_path, capsys):
+    """A FAILED obligation attributed to a line prints that line's text.
+
+    The break path leaves the loop with `i == 1` while the postcondition asks
+    for 0, so the preservation obligation is FAILED; the line is the `while`
+    statement the analyzer attributed it to, and the text is read from the
+    file the CLI loaded.
+    """
+    path = _write(tmp_path, "bad_loop.py", FAILING_LOOP_MODULE)
+    assert main(["verify-program", path]) == 1
+    out = capsys.readouterr().out
+    assert "[FAILED] loop invariant preservation (line 10)" in out
+    assert "         line 10: while i < n:" in out
+
+
+def test_verified_loop_obligation_shows_no_source_line(tmp_path, capsys):
+    """Only FAILED obligations are annotated: a VERIFIED loop prints none."""
+    import re
+
+    path = _write(tmp_path, "loop_contract.py", LOOP_CONTRACT_MODULE)
+    assert main(["verify-program", path]) == 0
+    out = capsys.readouterr().out
+    assert "loop invariant preservation (line" in out
+    assert not re.search(r"^\s+line \d+: ", out, re.M), out
+
+
+def test_failed_contract_obligation_has_no_line_to_show(tmp_path, capsys):
+    """The postcondition carries no source line, so nothing is added under it."""
+    import re
+
+    path = _write(tmp_path, "bad_contract.py", FAILING_CONTRACT_MODULE)
+    assert main(["verify-program", path]) == 1
+    out = capsys.readouterr().out
+    assert "[FAILED] postcondition" in out
+    assert not re.search(r"^\s+line \d+: ", out, re.M), out
+
+
+def test_json_failed_loop_carries_the_line_but_no_source_text(tmp_path,
+                                                              capsys):
+    """--json carries the line number as data, never the source text."""
+    path = _write(tmp_path, "bad_loop.py", FAILING_LOOP_MODULE)
+    assert main(["verify-program", path, "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    loop = [o for o in payload[0]["obligations"]
+            if o["kind"] == "loop invariant preservation"]
+    assert len(loop) == 1
+    assert loop[0]["loop_line"] == 10
+    assert "while i < n" not in json.dumps(payload)
 
 
 def test_json_obligations_of_a_non_loop_function_have_no_line(tmp_path, capsys):

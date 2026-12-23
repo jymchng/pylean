@@ -908,7 +908,10 @@ def verify_program(f: Callable,
             # `requires` would report a failure it does not have.
             formula = Implies(pre, formula)
         obligations.append(Obligation(label, formula, "FAILED"))
-    for label, formula in safety_obligations(stmts):
+    # The safety walk starts from the function's precondition: it is assumed
+    # at entry everywhere else in the calculus, so an index or divisor the
+    # precondition constrains is not reported as unsafe.
+    for label, formula in safety_obligations(stmts, pre):
         obligations.append(Obligation(label, formula, "FAILED"))
     main = simplify(Implies(pre, body_wp))
     obligations.append(Obligation("postcondition", main, "FAILED"))

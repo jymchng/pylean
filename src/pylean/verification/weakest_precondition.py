@@ -191,15 +191,28 @@ def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
 def _live_prefix(stmts: List) -> List:
     """The statements of one sequence that can execute.
 
-    A ``return`` leaves the function, so everything after it in the same block
-    is unreachable.  Only a return written directly in the sequence counts: one
-    inside an ``if`` branch does not prove the tail dead, because the other
-    branch may fall through.
+    A ``return`` leaves the function and ``assert False`` can never succeed,
+    so everything after either in the same block is unreachable.  Only one
+    written directly in the sequence counts: a return or a dead assert inside
+    an ``if`` branch does not prove the tail dead, because the other branch
+    may fall through.
     """
     for i, stmt in enumerate(stmts):
-        if isinstance(stmt, Return):
+        if isinstance(stmt, Return) or _is_dead_assert(stmt):
             return stmts[:i + 1]
     return stmts
+
+
+def _is_dead_assert(stmt) -> bool:
+    """True for an ``assert`` whose condition is the constant ``False``.
+
+    Its path can never continue: the assertion itself is the only thing left
+    to check, and the code after it is unreachable.
+    """
+    if not isinstance(stmt, Assert):
+        return False
+    cond = simplify(stmt.cond)
+    return isinstance(cond, BoolVal) and not cond.value
 
 
 def _wp_seq(stmts: List, Q: Sym, obligations, loop=None,
@@ -378,7 +391,16 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         # emitted: it could not see the path condition and would report a
         # symbolic `cond` as unprovable even when the main obligation is
         # discharged.
-        return simplify(And(stmt.cond, Implies(stmt.cond, Q)))
+        #
+        # `assert False` is the case stated exactly: nothing below it can
+        # run, so its wp is `False` itself, not `False and Q` - the shape of
+        # Q (and whatever obligations the unreachable code would generate)
+        # must not survive.  The sequence walk already drops that code (see
+        # _live_prefix), so this is the same fact at the statement level.
+        cond = simplify(stmt.cond)
+        if isinstance(cond, BoolVal) and not cond.value:
+            return BoolVal(False)
+        return simplify(And(cond, Implies(cond, Q)))
 
     if isinstance(stmt, Return):
         # The function's postcondition, not the continuation: see wp().
@@ -550,6 +572,11 @@ def safety_obligations(stmts: List,
                 # fail, so its safety obligations are the condition's, in
                 # evaluation order.
                 _expr_safety(s.cond, guard, obligations)
+                if _is_dead_assert(s):
+                    # `assert False` stops the path: nothing after it runs,
+                    # so an unreachable division or subscript is no
+                    # obligation.
+                    return
             elif isinstance(s, Return):
                 _expr_safety(s.value, guard, obligations)
                 # Unreachable tail: nothing after a return in this sequence can

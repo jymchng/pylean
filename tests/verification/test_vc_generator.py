@@ -659,6 +659,20 @@ def for_literal_starred(xs: int) -> int:
     return 0
 
 
+def for_enumerate_names(a: int, b: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for i, x in enumerate((a, b)):
+        total += i + x
+    return total
+
+
+def for_enumerate_non_literal(xs: int) -> int:
+    for i, x in enumerate(xs):
+        pass
+    return 0
+
+
 def for_dict_literal(x: int) -> int:
     total = 0
     for k in {'a': 1}:
@@ -766,6 +780,28 @@ def sum_break_in_branch(n: int) -> int:
     for x in (1, 2, 3):
         if x == 2:
             break
+        total += x
+    return total
+
+
+@contract
+@requires(lambda a: a >= 0)
+@requires(lambda b: b >= 0)
+@ensures(lambda a, b, result: result == a + b + 1)
+def sum_enumerated(a: int, b: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for i, x in enumerate((a, b)):
+        total += i + x
+    return total
+
+
+@contract
+@ensures(lambda result: result == 3)
+def enumerate_bad_invariant() -> int:
+    total = 0
+    # invariant: total == 0
+    for i, x in enumerate((1, 2)):
         total += x
     return total
 
@@ -1489,6 +1525,28 @@ class TestTranslateBody:
     def test_for_literal_starred_element_rejected(self):
         with pytest.raises(ValueError, match="starred element"):
             translate_body(for_literal_starred, {"xs": X})
+
+    def test_for_enumerate_binds_both_names(self):
+        """`for i, x in enumerate((a, b))` unrolls to two copies, each binding
+        a fresh index and element SSA name; the index is the position."""
+        stmts, _ = translate_body(for_enumerate_names, {"a": X, "b": X})
+        unrolled = [s for s in stmts if isinstance(s, UnrolledFor)]
+        assert len(unrolled) == 1
+        uf = unrolled[0]
+        assert len(uf.copies) == 2
+        assigned = [s.name for copy in uf.copies for s in copy
+                    if isinstance(s, Assign)
+                    and (s.name.startswith("i!") or s.name.startswith("x!"))]
+        assert len(assigned) == 4
+        assert len(set(assigned)) == 4            # distinct per iteration
+        index_values = [s.value for copy in uf.copies for s in copy
+                        if isinstance(s, Assign) and s.name.startswith("i!")]
+        assert index_values == [IntVal(0), IntVal(1)]
+
+    def test_for_enumerate_of_a_non_literal_rejected(self):
+        with pytest.raises(ValueError,
+                           match=r"enumerate.*over a tuple/list literal"):
+            translate_body(for_enumerate_non_literal, {"xs": X})
 
     def test_for_dict_literal_rejected_by_name(self):
         """A dict display is not a sequence with a fixed order: refused by
@@ -2476,6 +2534,29 @@ class TestVerifyProgram:
             "postcondition",
         ]
         assert "Result:  VERIFIED" in report.render()
+
+    def test_for_enumerate_sum_verifies(self):
+        """Both names are bound per iteration, so `total += i + x` verifies
+        against `a + b + 1`."""
+        report = verify_program(sum_enumerated)
+        assert report.verified is True
+        assert [o.kind for o in report.obligations] == [
+            "loop invariant (iteration 1) (line 8)",
+            "loop invariant (iteration 2) (line 8)",
+            "loop invariant (exit) (line 8)",
+            "postcondition",
+        ]
+
+    def test_for_enumerate_invariant_fails_on_the_second_iteration(self):
+        """`total == 0` holds before the first copy, is broken by it, and the
+        second iteration's check is FAILED - never VERIFIED."""
+        report = verify_program(enumerate_bad_invariant)
+        assert report.verified is False
+        second = [o for o in report.obligations
+                  if o.kind.startswith("loop invariant (iteration 2)")]
+        assert len(second) == 1
+        assert second[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
 
     def test_for_literal_branch_break_with_a_wrong_postcondition_fails(self):
         """Only the break path is wrong: it leaves total == 11 where the

@@ -640,10 +640,12 @@ class _BodyTranslator:
                       scope: Dict[str, Sym]) -> Tuple[List, Dict[str, Sym]]:
         """Translate a ``for`` into statements and the scope after it.
 
-        Two iterables are modelled: ``range(..)``, which becomes a guarded
-        loop, and a tuple/list display, whose fixed length lets the loop be
-        unrolled exactly (see :meth:`translate_for_literal`).  Anything else
-        is refused by name rather than approximated.
+        Three iterables are modelled: ``range(..)``, which becomes a guarded
+        loop; a tuple/list display, whose fixed length lets the loop be
+        unrolled exactly (see :meth:`translate_for_literal`); and
+        ``enumerate(..)`` of such a display, unrolled with both names
+        (see :meth:`translate_for_enumerate`).  Anything else is refused by
+        name rather than approximated.
         """
         if isinstance(s.iter, (pyast.Tuple, pyast.List)):
             return self.translate_for_literal(s, scope)
@@ -659,6 +661,10 @@ class _BodyTranslator:
             raise ValueError(
                 "iterating over `.items()` is not supported: a dict is not "
                 "unrolled")
+        if (isinstance(call, pyast.Call)
+                and isinstance(call.func, pyast.Name)
+                and call.func.id == "enumerate"):
+            return self.translate_for_enumerate(s, call, scope)
         if not (isinstance(call, pyast.Call)
                 and isinstance(call.func, pyast.Name)
                 and call.func.id == "range"):
@@ -755,6 +761,52 @@ class _BodyTranslator:
                 raise ValueError("a starred element in a `for` literal is "
                                  "not supported")
         values = [_translate_expr(element, scope) for element in elements]
+        return self._unroll_literal(s, scope, values, [s.target.id])
+
+    def translate_for_enumerate(self, s: pyast.For, call: pyast.Call,
+                                scope: Dict[str, Sym],
+                                ) -> Tuple[List, Dict[str, Sym]]:
+        """Unroll ``for i, x in enumerate((e1, ..., en)): BODY``.
+
+        ``enumerate`` of a literal is the same fixed-length unrolling with
+        two bound names per copy: ``i`` is the position (a constant) and
+        ``x`` the element.  Both get a fresh SSA name per iteration, and the
+        invariant is checked per iteration (reading both names) plus at the
+        exit, exactly as for the plain literal.
+        """
+        if s.orelse:
+            raise ValueError("an `else` on a `for` over enumerate(..) is not "
+                             "supported")
+        if len(call.args) != 1 or call.keywords:
+            raise ValueError("`enumerate` with a start is not supported")
+        seq = call.args[0]
+        if not isinstance(seq, (pyast.Tuple, pyast.List)):
+            raise ValueError("only `enumerate(..)` over a tuple/list literal "
+                             "is supported")
+        if not (isinstance(s.target, pyast.Tuple)
+                and len(s.target.elts) == 2
+                and all(isinstance(e, pyast.Name) for e in s.target.elts)):
+            raise ValueError("only `for i, x in enumerate(..)` with two "
+                             "simple names is supported")
+        elements = seq.elts
+        for element in elements:
+            if isinstance(element, pyast.Starred):
+                raise ValueError("a starred element in a `for` literal is "
+                                 "not supported")
+        values = [_translate_expr(element, scope) for element in elements]
+        return self._unroll_literal(
+            s, scope, values, [s.target.elts[0].id, s.target.elts[1].id])
+
+    def _unroll_literal(self, s: pyast.For, scope: Dict[str, Sym],
+                        values: List[Sym], names: List[str],
+                        ) -> Tuple[List, Dict[str, Sym]]:
+        """Unroll a fixed-length literal into one copy per value.
+
+        ``names`` is the target: one name binds the element, two bind the
+        index and the element (``enumerate``).  The index is the iteration's
+        0-based position, a constant.
+        """
+        indexed = len(names) == 2
         out: List = []
         copies: List = []
         entry_scopes: List = []
@@ -765,17 +817,27 @@ class _BodyTranslator:
         self._unrolling += 1
         try:
             for number, value in enumerate(values, start=1):
-                element_var = self.fresh(s.target.id)
+                bindings: Dict[str, Var] = {}
+                if indexed:
+                    bindings[names[0]] = self.fresh(names[0])
+                element_var = self.fresh(names[-1])
+                bindings[names[-1]] = element_var
                 inner = dict(current)
-                inner[s.target.id] = element_var
+                inner.update(bindings)
                 entry_scopes.append(dict(inner))
-                copy: List = [Assign(element_var.name, value)]
+                copy: List = []
+                if indexed:
+                    copy.append(Assign(bindings[names[0]].name,
+                                       IntVal(number - 1)))
+                copy.append(Assign(element_var.name, value))
                 if has_invariant:
-                    # The check runs after the target is bound, so it reads
-                    # the element itself; the rest of the names are the ones
-                    # the copy starts from.
+                    # The check runs after the targets are bound: the index is
+                    # its constant and the element is the value itself (the
+                    # fresh SSA name is only the copy's binding).
                     check_scope = dict(current)
-                    check_scope[s.target.id] = value
+                    if indexed:
+                        check_scope[names[0]] = IntVal(number - 1)
+                    check_scope[names[-1]] = value
                     checks.append((
                         "loop invariant (iteration %d) (line %d)"
                         % (number, s.lineno),

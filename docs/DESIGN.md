@@ -268,6 +268,10 @@ language, not kernel terms:
    theorem. A solver that finds a counterexample leaves the obligation
    `FAILED`. Everything else is `FAILED`, and
    `VerificationReport.render()` never claims more than was proved.
+   A report is `verified` exactly when it holds at least one obligation and
+   every one of them is `VERIFIED` - one `FAILED` or solver-only obligation is
+   enough to make it not verified, and an empty report is not verified either,
+   because it contains no theorem.
 
 ### Obligation kinds
 

@@ -173,11 +173,14 @@ def _prove_json_payload(path: str, ok: bool, statements_checked: int,
 
 def _check_one(path: str, as_json: bool, show_path: bool,
                timeout: Optional[float] = None) -> int:
-    """Check one module; return 0 on success and 1 on any failure.
+    """Check one module; return 0 on success, 1 on a failure and 2 on a
+    timeout.
 
     ``timeout`` bounds the check of this file (``check --timeout``): when it
     expires the file is reported as ``TIMEOUT`` and counts as a failure, which
-    is a status a batch script can act on - unlike an interrupted process.
+    is a status a batch script can act on - unlike an interrupted process.  The
+    timeout is its own status so a batch run can count it (see
+    ``_print_summary``); every non-zero status is a failure for the exit code.
     """
     from pylean.api import reset_environment
     if show_path and not as_json:
@@ -195,7 +198,7 @@ def _check_one(path: str, as_json: bool, show_path: bool,
                     sorted(set(env.decl_names()) - before)), message))
         else:
             print(prefix + message, file=sys.stderr)
-        return 1
+        return 2
     except KernelError as e:
         if as_json:
             _emit_json(_check_json_payload(
@@ -224,6 +227,34 @@ def _check_one(path: str, as_json: bool, show_path: bool,
     return 0
 
 
+def _is_batch(files: List[str], paths: List[str]) -> bool:
+    """Whether this invocation is a batch: several files, or a directory.
+
+    A single file keeps its exact old output; a batch run gets the summary
+    line, because that is when a reader has to count per-file blocks.
+    """
+    import os
+    if len(paths) > 1:
+        return True
+    for path in files:
+        if os.path.isdir(path):
+            return True
+    return False
+
+
+def _print_summary(files: int, passed: int, failed: int,
+                   timedout: int = 0) -> None:
+    """Print the one-line batch summary on standard error.
+
+    Standard error, not standard output: ``--json`` writes one JSON document
+    per file to stdout and the summary must not join them.  The timeout count
+    is only non-zero for ``check --timeout``; ``verify-program`` and
+    ``report`` have no timeout and always print 0 there.
+    """
+    print("SUMMARY: %d file(s): %d passed, %d failed, %d timed out"
+          % (files, passed, failed, timedout), file=sys.stderr)
+
+
 def cmd_check(args) -> int:
     """Check one or more files, or every ``*.py`` under a directory.
 
@@ -237,13 +268,23 @@ def cmd_check(args) -> int:
     except ValueError as e:
         print("ERROR: " + str(e), file=sys.stderr)
         return 1
+    batch = _is_batch(args.files, paths)
     show_path = len(paths) > 1
     timeout = getattr(args, "timeout", None)
-    failed = False
+    passed = 0
+    failed = 0
+    timedout = 0
     for path in paths:
-        if _check_one(path, as_json, show_path, timeout) != 0:
-            failed = True
-    return 1 if failed else 0
+        status = _check_one(path, as_json, show_path, timeout)
+        if status == 0:
+            passed += 1
+        elif status == 2:
+            timedout += 1
+        else:
+            failed += 1
+    if batch:
+        _print_summary(len(paths), passed, failed, timedout)
+    return 1 if (failed + timedout) > 0 else 0
 
 
 def cmd_prove(args) -> int:
@@ -607,12 +648,18 @@ def _verify_paths(files: List[str], as_json: bool) -> int:
     except ValueError as e:
         print("ERROR: " + str(e), file=sys.stderr)
         return 1
+    batch = _is_batch(files, paths)
     show_path = len(paths) > 1
-    failed = False
+    passed = 0
+    failed = 0
     for path in paths:
-        if _verify_file(path, as_json, show_path) != 0:
-            failed = True
-    return 1 if failed else 0
+        if _verify_file(path, as_json, show_path) == 0:
+            passed += 1
+        else:
+            failed += 1
+    if batch:
+        _print_summary(len(paths), passed, failed)
+    return 1 if failed > 0 else 0
 
 
 def cmd_verify_program(args) -> int:

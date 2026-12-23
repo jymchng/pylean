@@ -451,6 +451,30 @@ class TestWpBreakContinue:
             And(Var("I1"), Var("b1")),
             And(Var("I2"), Implies(Not(Var("b2")), Var("I1"))))
 
+    def test_break_reads_the_postcondition_in_the_ssa_names_at_the_break(self):
+        """`while b { x!1 = 1; break }` against `x == 1`: the break's exit is
+        stated over `x!1`, the name the break path assigns, so the assignment
+        turns it into `True` and the preservation obligation is discharged.
+
+        Stated over the loop-entry `x` instead, the assignment would not touch
+        it and preservation would be `(True and b) -> (x == 1)` - not
+        provable, which is the false failure this pins away."""
+        loop = While(Var("b"), [Assign("x!1", IntVal(1)), Break()],
+                     invariant=BoolVal(True))
+        _, obligations = wp([loop], Eq(Var("x"), IntVal(1)))
+        assert _obligation(obligations, "loop invariant preservation") == \
+            Implies(And(BoolVal(True), Var("b")), BoolVal(True))
+
+    def test_a_break_that_violates_the_postcondition_is_false_not_verified(
+            self):
+        """Same loop assigning 2: the exit is `x!1 == 1` and `x!1 = 2` makes
+        it false, so preservation is `(True and b) -> False` - never True."""
+        loop = While(Var("b"), [Assign("x!1", IntVal(2)), Break()],
+                     invariant=BoolVal(True))
+        _, obligations = wp([loop], Eq(Var("x"), IntVal(1)))
+        assert _obligation(obligations, "loop invariant preservation") == \
+            Implies(And(BoolVal(True), Var("b")), BoolVal(False))
+
     def test_nested_loops_are_attributed_to_their_own_loop(self):
         """Each loop's obligations carry its own label, and the inner one is
         discharged from the inner invariant with the outer one ambient."""

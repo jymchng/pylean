@@ -246,6 +246,32 @@ def break_violates_postcondition(n: int) -> int:
 
 
 @contract
+@requires(lambda n: n > 0)
+@ensures(lambda n, result: result == 1)
+def break_establishes_postcondition(n: int) -> int:
+    # The loop only leaves through the break (the guard is true whenever the
+    # precondition holds), and the break is the path that sets x.
+    x = 0
+    # invariant: n >= 0
+    while n > 0:
+        x = 1
+        break
+    return x
+
+
+@contract
+@requires(lambda n: n > 0)
+@ensures(lambda n, result: result == 2)
+def break_after_assignment_violates_postcondition(n: int) -> int:
+    x = 0
+    # invariant: n >= 0
+    while n > 0:
+        x = 1
+        break
+    return x
+
+
+@contract
 def count_up_variant(n: int) -> int:
     i = 0
     # invariant: i >= 0
@@ -1597,6 +1623,36 @@ class TestVerifyProgram:
         preserve = [o for o in report.obligations
                     if o.kind.startswith("loop invariant preservation")][0]
         assert preserve.kind.startswith("loop invariant preservation (line ")
+        assert preserve.status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_a_break_path_can_be_what_establishes_the_postcondition(self):
+        """The guard never fails under the precondition, so the loop's
+        break path is the one that assigns x. Stated over the SSA name live
+        at the break, that path establishes the postcondition, so the
+        preservation obligation is VERIFIED; over the loop-entry name it
+        was not.
+
+        The report is still not VERIFIED overall: the loop exit and the
+        postcondition are asked of the loop-entry name, the zero-iteration
+        half card #158's test also records as FAILED. The break path's own
+        obligation is what this fixes."""
+        report = verify_program(break_establishes_postcondition)
+        preserve = [o for o in report.obligations
+                    if o.kind.startswith("loop invariant preservation")][0]
+        assert preserve.status == "VERIFIED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_a_break_after_an_assignment_that_violates_the_postcondition_is_failed(self):
+        """The break assigns x = 1 while the postcondition asks for 2.
+        Reading the break over the loop-entry name would leave the assigned
+        name unconstrained and could accept it; over the live name the
+        path is FAILED, never VERIFIED."""
+        report = verify_program(
+            break_after_assignment_violates_postcondition)
+        assert report.verified is False
+        preserve = [o for o in report.obligations
+                    if o.kind.startswith("loop invariant preservation")][0]
         assert preserve.status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()
 

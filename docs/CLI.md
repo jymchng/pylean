@@ -318,6 +318,41 @@ pylean inspect Nat.add --json
 An unknown name is still `unknown declaration: NAME` on standard error
 with exit status 1, in both modes.
 
+A `NAME` that is not a declaration is looked up as a **module** the
+environment knows: the module system registers one when it loads a file
+(`pylean check` does that per file). The module's declarations are listed
+in sorted order with their name, kind and type:
+
+```bash
+pylean inspect mymod
+```
+
+```
+module: mymod
+  Nat.zero  constructor  Nat
+  add_zero  theorem      Nat -> (Eq.{1} Nat (Nat.add n Nat.zero) n)
+```
+
+With `--json` the same entries are one array:
+
+```json
+[
+  {
+    "name": "Nat.zero",
+    "kind": "constructor",
+    "type": "Nat"
+  },
+  {
+    "name": "add_zero",
+    "kind": "theorem",
+    "type": "Nat -> (Eq.{1} Nat (Nat.add n Nat.zero) n)"
+  }
+]
+```
+
+A name that is neither a declaration nor a loaded module keeps the error
+above and exit status 1.
+
 ## `pylean inspect-axioms NAME`
 
 Prints the transitive axiom footprint of a declaration:

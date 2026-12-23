@@ -40,7 +40,7 @@ other branch may fall through), so that code is still analysed.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from pylean.verification import semantics as _sem
 from pylean.verification.semantics import (
@@ -132,7 +132,14 @@ class Break:
     satisfy whatever the code after the loop expects.  (The loop invariant
     also holds there, but it is already guaranteed by the path condition, so
     requiring it again would only weaken what the discharger is handed.)
+
+    ``scope`` is the name binding at the exit, for a ``break`` of an unrolled
+    ``for``: its wp maps the postcondition from the loop's final names to
+    these, so the path is checked in the state it really leaves.  It is None
+    for a ``while``'s break, where the invariant is the summary instead.
     """
+
+    scope: Optional[Dict[str, Sym]] = None
 
 
 @dataclass
@@ -141,7 +148,30 @@ class Continue:
 
     Its wp is that loop's invariant: the rest of the body is skipped, and the
     state must satisfy the invariant the next iteration starts from.
+
+    ``scope`` is the name binding at the jump, for a ``continue`` of an
+    unrolled ``for`` (see ``Break``).
     """
+
+    scope: Optional[Dict[str, Sym]] = None
+
+
+@dataclass
+class UnrolledFor:
+    """A ``for`` over a literal, unrolled into one copy per element.
+
+    ``copies[k]`` is the translated body of the k-th copy, ``entry_scopes[k]``
+    the name binding at its start and ``final_scope`` the binding after the
+    last copy.  A ``break`` leaves the whole statement and a ``continue`` goes
+    to the next copy, but each exit is only on its own path: the scopes are
+    what lets the wp below restate a postcondition in the names live at that
+    exit, so a branch that exits and a branch that continues are both checked
+    in the state they really leave.
+    """
+
+    copies: List[List]
+    entry_scopes: List[Dict[str, Sym]]
+    final_scope: Dict[str, Sym]
 
 
 @dataclass
@@ -168,6 +198,11 @@ class _Loop:
     invariant: Sym
     post: Sym
     ambient: Sym
+    # The name bindings `invariant` and `post` are written in, for an unrolled
+    # `for` whose exits carry their own scope.  None for a `While`, whose
+    # invariant is the summary and whose exits need no renaming.
+    invariant_scope: Optional[Dict[str, Sym]] = None
+    post_scope: Optional[Dict[str, Sym]] = None
 
 
 def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
@@ -278,7 +313,30 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         if loop is None:
             obligations.append(("unsupported construct", BoolVal(False)))
             return Q
-        return loop.post if isinstance(stmt, Break) else loop.invariant
+        if isinstance(stmt, Break):
+            return _exit_state(stmt.scope, loop.post, loop.post_scope)
+        return _exit_state(stmt.scope, loop.invariant, loop.invariant_scope)
+
+    if isinstance(stmt, UnrolledFor):
+        # The unrolled loop is a sequence of copies, but a `break`/`continue`
+        # in one of them is an exit *on its path only*: the wp of copy k is
+        # taken with the copies after it as the continuation, and with the
+        # postcondition/next-copy restated in the names live where the exit
+        # happens.  `entry_scopes` and `final_scope` are exactly that
+        # restatement, one copy at a time, and the `If` rule around a branch
+        # that exits already conjoins its two paths - so the other path still
+        # runs the later copies.
+        outer = loop.ambient if loop is not None else BoolVal(True)
+        cont = Q
+        for k in range(len(stmt.copies) - 1, -1, -1):
+            entry = stmt.entry_scopes[k]
+            next_scope = (stmt.entry_scopes[k + 1]
+                          if k + 1 < len(stmt.copies) else stmt.final_scope)
+            inner = _Loop(cont, Q, outer,
+                          invariant_scope=next_scope,
+                          post_scope=stmt.final_scope)
+            cont = _wp_seq(stmt.copies[k], cont, obligations, inner, post)
+        return cont
 
     if isinstance(stmt, While):
         # invariant init:   I  must hold before the loop
@@ -401,6 +459,37 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
 def Add_of(a, b):
     from pylean.verification.semantics import Add as SAdd
     return SAdd(a, b) if isinstance(a, Sym) else a
+
+
+def _rename_scope(from_scope: Dict[str, Sym],
+                  to_scope: Dict[str, Sym]) -> Dict[str, Sym]:
+    """Substitute the names of ``from_scope`` by the ones ``to_scope`` has.
+
+    Both bind the same source variables; a name missing from ``to_scope``
+    falls back to its plain spelling, the same fallback the translator uses
+    for a variable that was never assigned.
+    """
+    mapping: Dict[str, Sym] = {}
+    for name, sym in from_scope.items():
+        if isinstance(sym, Var):
+            mapping[sym.name] = to_scope.get(name, Var(name))
+    return mapping
+
+
+def _exit_state(scope: Optional[Dict[str, Sym]], formula: Sym,
+                formula_scope: Optional[Dict[str, Sym]]) -> Sym:
+    """``formula`` read in the state a ``break``/``continue`` leaves.
+
+    ``formula`` is written in ``formula_scope``'s names (the loop's final
+    names for a break, the next copy's for a continue) and ``scope`` is the
+    binding where the exit occurs: mapping one onto the other states the
+    obligation about the values that path really has, instead of about names
+    the skipped copies would have assigned.  Without either scope this is the
+    plain formula, which is what a ``While``'s exits use.
+    """
+    if scope is None or formula_scope is None:
+        return formula
+    return subst(formula, _rename_scope(formula_scope, scope))
 
 
 def _is_init_label(label: str) -> bool:
@@ -545,6 +634,13 @@ def safety_obligations(stmts: List,
                 _expr_safety(s.cond, simplify(And(guard, s.invariant)),
                              obligations)
                 walk(s.body, simplify(And(guard, And(s.invariant, s.cond))))
+            elif isinstance(s, UnrolledFor):
+                # Every copy is walked under the same guard: a `break` can
+                # only stop the later ones, so checking them too is the safe
+                # direction (an unreachable division is reported, never
+                # missed).
+                for copy in s.copies:
+                    walk(copy, guard)
             elif isinstance(s, Assert):
                 # `assert cond` evaluates cond on this path before it can
                 # fail, so its safety obligations are the condition's, in

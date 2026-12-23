@@ -28,7 +28,7 @@ from pylean.verification.semantics import (
     Var,
 )
 from pylean.verification.weakest_precondition import (
-    Assign, Assert, Break, Continue, Fail, If, Return, While,
+    Assign, Assert, Break, Continue, Fail, If, Return, UnrolledFor, While,
 )
 from pylean.verification import vc_generator as vc
 from pylean.verification.vc_generator import (
@@ -604,6 +604,15 @@ def for_literal_break_in_branch(x: int) -> int:
     return total
 
 
+def for_literal_continue_in_branch(x: int) -> int:
+    total = 0
+    for x in (1, 2):
+        if x == 1:
+            continue
+        total += x
+    return total
+
+
 def for_literal_nested_loop_break(x: int) -> int:
     total = 0
     for x in (1, 2):
@@ -648,6 +657,60 @@ def break_wrong_post(n: int) -> int:
     for x in (1, 2, 3):
         total += x
         break
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 1)
+def sum_break_in_branch(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2, 3):
+        if x == 2:
+            break
+        total += x
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 2)
+def break_branch_wrong_post(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2):
+        if x == 2:
+            total += 10
+            break
+        total += 1
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result >= 0)
+def break_branch_exit_invariant(n: int) -> int:
+    total = 0
+    # invariant: total <= 3
+    for x in (1, 2):
+        if x == 2:
+            total += 5
+            break
+        total += 1
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 4)
+def sum_continue_in_branch(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2, 3):
+        if x == 2:
+            continue
+        total += x
     return total
 
 
@@ -1196,9 +1259,29 @@ class TestTranslateBody:
             "loop invariant (exit)"]
         assert asserts[-1].cond == Le(IntVal(0), Var("total!5"))
 
-    def test_for_literal_break_in_a_branch_is_refused(self):
-        with pytest.raises(ValueError, match="inside a branch"):
-            translate_body(for_literal_break_in_branch, {"x": X})
+    def test_for_literal_break_in_a_branch_stays_one_unrolled_statement(self):
+        """A branch exit needs the scopes of both paths, so the copies become
+        one UnrolledFor: the break carries the scope it occurs in and the
+        other path still reaches the second copy."""
+        stmts, _ = translate_body(for_literal_break_in_branch, {"x": X})
+        unrolled = [s for s in stmts if isinstance(s, UnrolledFor)]
+        assert len(unrolled) == 1
+        loop = unrolled[0]
+        assert len(loop.copies) == 2
+        branch = loop.copies[0][1]
+        assert isinstance(branch, If)
+        assert branch.then == [Break({"x": Var("x!2"),
+                                      "total": Var("total!1")})]
+        assert loop.entry_scopes[1]["total"] == Var("total!3")
+        assert loop.final_scope["total"] == Var("total!5")
+
+    def test_for_literal_continue_in_a_branch_marks_the_jump(self):
+        stmts, _ = translate_body(for_literal_continue_in_branch, {"x": X})
+        loop = [s for s in stmts if isinstance(s, UnrolledFor)][0]
+        branch = loop.copies[0][1]
+        assert isinstance(branch, If)
+        assert branch.then == [Continue({"x": Var("x!2"),
+                                         "total": Var("total!1")})]
 
     def test_for_literal_break_in_a_nested_loop_stays_there(self):
         """The unrolling does not claim a break that belongs to an inner real
@@ -1991,6 +2074,46 @@ class TestVerifyProgram:
         assert report.obligations[-1].kind == "postcondition"
         assert report.obligations[-1].status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()
+
+    def test_for_literal_break_in_a_branch_verifies(self):
+        """The `if` rule keeps both paths: the break path establishes the
+        postcondition in the state it leaves, and the other path runs the
+        later copies."""
+        report = verify_program(sum_break_in_branch)
+        assert report.verified is True
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_for_literal_branch_break_with_a_wrong_postcondition_fails(self):
+        """Only the break path is wrong: it leaves total == 11 where the
+        postcondition asks for 2, while the continuing path leaves 2.  The
+        report is FAILED, never VERIFIED."""
+        report = verify_program(break_branch_wrong_post)
+        assert report.verified is False
+        assert report.obligations[-1].kind == "postcondition"
+        assert report.obligations[-1].status == "FAILED"
+        rendered = S.to_string(report.obligations[-1].formula)
+        assert "((0 + 1) + 10) == 2" in rendered   # the break path
+        assert "((0 + 1) + 1) == 2" in rendered     # the continuing path
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_for_literal_break_exit_invariant_is_checked_on_both_paths(self):
+        """`total <= 3` holds before the second copy but the break leaves
+        total == 6, so the exit assert fails on that path; the continuing path
+        leaves 2 and satisfies it.  Both are in the obligation."""
+        report = verify_program(break_branch_exit_invariant)
+        assert report.verified is False
+        rendered = S.to_string(report.obligations[-1].formula)
+        assert "((0 + 1) + 5) <= 3" in rendered     # the break path
+        assert "((0 + 1) + 1) <= 3" in rendered     # the continuing path
+
+    def test_for_literal_continue_in_a_branch_verifies(self):
+        """The continue path skips the rest of its copy (the 2) and the next
+        copy starts from the state it left; the sum is 1 + 3 = 4."""
+        report = verify_program(sum_continue_in_branch)
+        assert report.verified is True
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert "Result:  VERIFIED" in report.render()
 
 
 # ---------------------------------------------------------------------------

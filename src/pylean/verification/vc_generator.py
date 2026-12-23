@@ -393,9 +393,65 @@ class _BodyTranslator:
             return self.translate_for(s, scope), scope
         if isinstance(s, pyast.Match):
             return self.translate_match(s, scope), scope
+        if isinstance(s, pyast.Try):
+            return self.translate_try(s, scope), scope
         if isinstance(s, (pyast.Import, pyast.ImportFrom, pyast.Pass)):
             return [], scope
         raise ValueError("unsupported statement: " + type(s).__name__)
+
+    def translate_try(self, s: pyast.Try, scope: Dict[str, Sym]) -> List:
+        """Translate a `try`/`except ZeroDivisionError` into the `if` rule.
+
+        The handler runs exactly when a division in the body has a zero
+        divisor, and the existing `if` rule already states that: the body is
+        the `then` branch under the conjunction of its own division-safety
+        conditions, and the handler is the `else` branch, taken when one of
+        them fails.  So `try: return a // b except ZeroDivisionError: return 0`
+        becomes `if b != 0: return a // b else: return 0`, whose division-safety
+        obligation is `b != 0 -> b != 0` (discharged) instead of the bare
+        `b != 0` a failed guard would leave.
+
+        The handler is checked under the negation of that conjunction, which
+        is weaker than the real exception condition (a division might be
+        unreachable): the handler is then proved in more cases than it can
+        run in, which is the safe direction.  Anything the semantics cannot
+        name - a `finally`, an `else`, a bare `except`, several handlers, an
+        exception other than ZeroDivisionError, a bound exception name -
+        refuses by name rather than being guessed at.
+        """
+        if s.finalbody:
+            raise ValueError("a `finally` on a `try` is not supported")
+        if s.orelse:
+            raise ValueError("an `else` on a `try` is not supported")
+        if len(s.handlers) != 1:
+            raise ValueError("a `try` with more than one `except` is not "
+                             "supported")
+        handler = s.handlers[0]
+        if handler.type is None:
+            raise ValueError("an `except` without an exception type is not "
+                             "supported")
+        if not (isinstance(handler.type, pyast.Name)
+                and handler.type.id == "ZeroDivisionError"):
+            raise ValueError("an `except` of another exception is not "
+                             "supported")
+        if handler.name:
+            raise ValueError("an `except` that binds a name is not supported")
+        body = self.translate_list(s.body, scope)
+        caught = self.translate_list(handler.body, scope)
+        conditions = []
+        for _label, formula in safety_obligations(body):
+            # A safety obligation is `path guard -> divisor != 0`; at the top
+            # of the body that guard is `True`, and `simplify` does not fold
+            # an `Implies`, so unwrap it here: the condition itself is what
+            # the handler is the alternative to.
+            if isinstance(formula, Implies) \
+                    and isinstance(formula.left, BoolVal) \
+                    and formula.left.value:
+                conditions.append(formula.right)
+            else:
+                conditions.append(formula)
+        guard = _conjoin(conditions) if conditions else BoolVal(True)
+        return [If(guard, body, caught)]
 
     def translate_match(self, s: pyast.Match, scope: Dict[str, Sym]) -> List:
         """Translate a `match` over literal/wildcard cases into `if`/`elif`.

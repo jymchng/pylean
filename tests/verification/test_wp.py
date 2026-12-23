@@ -514,6 +514,64 @@ class TestWpBreakContinue:
         assert obligations == [("unsupported construct", BoolVal(False))]
 
 
+class TestWpWhileElse:
+    """`while cond: body else: tail` -- the tail runs on the normal exit only."""
+
+    def test_normal_exit_runs_the_tail(self):
+        """The `not cond` exit is continued by the tail: both the exit
+        obligation and the returned wp carry  wp(tail, Q), while the body's
+        own path is unchanged."""
+        loop = While(Var("b"), [Assign("x", IntVal(2))],
+                     invariant=Eq(Var("x"), Var("z")),
+                     orelse=[Assign("x", IntVal(1))])
+        result, obligations = wp([loop], Eq(Var("x"), Var("y")))
+        assert _obligation(obligations, "loop invariant preservation") == \
+            Implies(And(Eq(Var("x"), Var("z")), Var("b")),
+                    Eq(IntVal(2), Var("z")))
+        assert _obligation(obligations, "loop exit") == \
+            Implies(And(Eq(Var("x"), Var("z")), Not(Var("b"))),
+                    Eq(IntVal(1), Var("y")))
+        assert result == And(Eq(Var("x"), Var("z")),
+                             Implies(Not(Var("b")), Eq(IntVal(1), Var("y"))))
+
+    def test_break_skips_the_tail(self):
+        """The two exits, side by side: a break lands on Q itself (the
+        preservation obligation), the normal exit lands on the tail's wp."""
+        loop = While(Var("b"), [Break()],
+                     invariant=Var("I"),
+                     orelse=[Assign("x", IntVal(1))])
+        result, obligations = wp([loop], Eq(Var("x"), Var("y")))
+        # break: Q, not the tail's Eq(1, y)
+        assert _obligation(obligations, "loop invariant preservation") == \
+            Implies(And(Var("I"), Var("b")), Eq(Var("x"), Var("y")))
+        # normal exit: the tail ran
+        assert _obligation(obligations, "loop exit") == \
+            Implies(And(Var("I"), Not(Var("b"))), Eq(IntVal(1), Var("y")))
+        assert result == And(Var("I"),
+                             Implies(Not(Var("b")), Eq(IntVal(1), Var("y"))))
+
+    def test_continue_does_not_run_the_tail(self):
+        loop = While(Var("b"), [Continue()],
+                     invariant=Var("I"),
+                     orelse=[Assign("x", IntVal(1))])
+        _, obligations = wp([loop], Eq(Var("x"), Var("y")))
+        assert _obligation(obligations, "loop invariant preservation") == \
+            Implies(And(Var("I"), Var("b")), Var("I"))
+
+    def test_tail_break_belongs_to_the_enclosing_loop(self):
+        """The tail runs after the loop, so a `break` written in it targets
+        the *enclosing* loop's postcondition (Q here), not the inner
+        invariant I2."""
+        inner = While(Var("b2"), [], invariant=Var("I2"),
+                      orelse=[Break()])
+        outer = While(Var("b1"), [inner], invariant=Var("I1"))
+        _, obligations = wp([outer], Q)
+        exits = [f for k, f in obligations if k.startswith("loop exit")]
+        assert len(exits) == 2
+        assert exits[0] == Implies(And(And(Var("I1"), Var("I2")),
+                                      Not(Var("b2"))), Q)
+
+
 # ---------------------------------------------------------------------------
 # safety obligations
 # ---------------------------------------------------------------------------

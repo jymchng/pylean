@@ -394,10 +394,11 @@ class _BodyTranslator:
         if isinstance(s, pyast.While):
             cond = _translate_expr(s.test, scope)
             body = self.translate_list(s.body, scope)
+            orelse = self.translate_list(s.orelse, scope)
             inv = self._while_invariant(s, scope)
             variant = self._while_variant(s, scope)
             return [While(cond, body, inv, variant,
-                          "line %d" % s.lineno)], scope
+                          "line %d" % s.lineno, orelse)], scope
         if isinstance(s, pyast.For):
             return self.translate_for(s, scope), scope
         if isinstance(s, pyast.Match):
@@ -908,7 +909,10 @@ def verify_program(f: Callable,
             # `requires` would report a failure it does not have.
             formula = Implies(pre, formula)
         obligations.append(Obligation(label, formula, "FAILED"))
-    for label, formula in safety_obligations(stmts):
+    # The safety walk starts from the function's precondition: it is assumed
+    # at entry everywhere else in the calculus, so an index or divisor the
+    # precondition constrains is not reported as unsafe.
+    for label, formula in safety_obligations(stmts, pre):
         obligations.append(Obligation(label, formula, "FAILED"))
     main = simplify(Implies(pre, body_wp))
     obligations.append(Obligation("postcondition", main, "FAILED"))

@@ -23,6 +23,11 @@ break has to satisfy what follows the loop).  Both are folded into the
 loop-invariant preservation obligation, so a break path that cannot
 establish the postcondition is reported as FAILED, never accepted.
 
+``while ... else`` keeps Python's two exits apart: the ``else`` tail is the
+continuation of the normal exit (guard false), so the exit obligation and
+the returned precondition use ``wp(tail, Q)``, while a ``break`` still
+lands on ``Q`` directly and therefore never runs the tail.
+
 Statements after a ``return`` in the same block are unreachable, so they
 are dropped before analysis: ``wp([return e, ...rest], Q)`` is
 ``wp([return e], Q)``, and the safety walk stops at the return as well, so
@@ -103,6 +108,9 @@ class While:
     # report ("line 12").  Empty for a hand-built statement, which keeps the
     # bare obligation names.
     label: str = ""
+    # Python's `while ... else`: the tail runs when the loop exits because the
+    # guard failed, and never when it exits through `break`.
+    orelse: List = field(default_factory=list)
 
 
 @dataclass
@@ -353,20 +361,31 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         # postcondition alone would check Q without assuming I, reporting a
         # true postcondition as FAILED -- or, if Q were dropped, accepting a
         # loop whose exit state does not satisfy it.
+        #
+        # `while ... else`: the tail belongs to the normal exit only.  It is
+        # the continuation of the `not cond` path (so the exit obligation and
+        # the returned wp use wp(tail, Q)), while a `break` still lands on Q
+        # directly through the preservation obligation above - that is the
+        # whole difference between the two exits, and it is what makes a
+        # `break` skip the tail.
+        #
         # The guard is a short-circuit expression, so leaving the loop is
-        # `not (a and b)`, pushed to `not a or not b`: the second operand was
-        # never evaluated when the first failed.
-        exit_wp = simplify(Implies(And(ambient, negate(stmt.cond)), Q))
+        # `not (a and b)`, pushed to `not a or not b` by `negate`: the second
+        # operand was never evaluated when the first failed.
+        tail_wp = Q
+        if stmt.orelse:
+            tail_wp = _wp_seq(stmt.orelse, Q, obligations, loop, post)
+        exit_wp = simplify(Implies(And(ambient, negate(stmt.cond)), tail_wp))
         # The exit after an iteration reads the final SSA names instead: the
         # guard failed *after* the body ran, so `result` is the value the last
         # iteration gave it.  The zero-iteration exit stays checked by the
         # wp below (`I and (not C -> Q)`), which is substituted through the
         # statements before the loop.
-        after_exit = _after_iteration(stmt, Q)
+        after_exit = _after_iteration(stmt, tail_wp)
         if after_exit is not None:
             exit_wp = simplify(after_exit)
         obligations.append((_loop_kind("loop exit", stmt), exit_wp))
-        return simplify(And(inv, Implies(negate(stmt.cond), Q)))
+        return simplify(And(inv, Implies(negate(stmt.cond), tail_wp)))
 
     if isinstance(stmt, Assert):
         # wp(assert cond, Q) = cond and (cond -> Q): the condition has to
@@ -584,8 +603,18 @@ def _variant_after(body: List, variant: Sym):
     return subst(variant, rename), facts
 
 
-def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
-    """Collect division-by-zero and index-bounds obligations."""
+def safety_obligations(stmts: List,
+                       assumed: Optional[Sym] = None) -> List[Tuple[str, Sym]]:
+    """Collect division-by-zero and index-bounds obligations.
+
+    ``assumed`` is the function's precondition: an entry fact the calculus
+    already assumes everywhere else, so a `@requires(0 <= i)` makes `a[i]`
+    safe without repeating the bound at the guard. It is only the *entry*
+    guard - the walk still updates it as it goes (a branch condition, a
+    loop invariant, the left operand of `and`), and an assignment rebinds the
+    name to a fresh SSA variable, so a fact about the old value can never be
+    read as a fact about the new one.
+    """
     obligations: List[Tuple[str, Sym]] = []
 
     def walk(stmts, guard: Sym):
@@ -628,7 +657,7 @@ def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
                 # execute, so it gets no obligation either.
                 return
 
-    walk(stmts, BoolVal(True))
+    walk(stmts, assumed if assumed is not None else BoolVal(True))
     return obligations
 
 

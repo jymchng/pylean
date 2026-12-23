@@ -272,6 +272,33 @@ PROOF ERROR (unfinished):
 proof of unfinished is incomplete: 1 goal(s) remain
 ```
 
+### `pylean prove FILE --timeout SECONDS`
+
+`--timeout SECONDS` bounds the run for one file, the same bound `check
+--timeout` applies: statement checking and every proof share one deadline.
+When it expires the run is stopped and reported as a timeout, a status
+rather than a crash:
+
+```bash
+pylean prove hard.py --timeout 5
+```
+
+```
+checked 2 statement(s)
+TIMEOUT: proving stopped after 5s
+proved 1 theorem(s) before the timeout:
+  first
+```
+
+The `TIMEOUT:` line goes to standard error, the theorems proved before it
+are listed on standard output, and the exit status is 1. A timeout during
+statement checking prints `TIMEOUT: checking stopped after 5s` instead.
+With `--json` the document has `"ok": false`, its `error` starts with
+`TIMEOUT:`, the already-proved theorems are `"proof": "ok"`, the one that
+timed out is `"proof": "failed"`, and later ones are `"not_run"`. The flag
+is optional and a run without it is unbounded, as before; `SECONDS` must be
+positive.
+
 ### `pylean prove FILE --json`
 
 With `--json` the command prints one JSON object on standard output
@@ -648,7 +675,10 @@ function's name, whether it verified, and its obligations.
     "obligations": [
       {
         "kind": "postcondition",
+        "loop_line": null,
         "status": "VERIFIED",
+        "backend": "",
+        "reason": "",
         "formula": "Implies(left=Le(left=IntVal(value=0), right=Var(name='x')), right=Eq(left=Add(left=Var(name='x'), right=IntVal(value=1)), right=Add(left=Var(name='x'), right=IntVal(value=1))))"
       }
     ]
@@ -662,7 +692,28 @@ The fields are:
 | --- | --- |
 | `function` | The decorated function's name |
 | `verified` | `true` when every obligation of that function was discharged |
-| `obligations` | One `{kind, status, formula}` object per obligation; `status` is `VERIFIED` or `FAILED` |
+| `obligations` | One obligation object per obligation, described below |
+
+Each obligation object carries:
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | The obligation's base kind (`postcondition`, `loop invariant preservation`, `division safety`, ...) |
+| `loop_line` | The source line a loop obligation is attributed to, as an integer, or `null` when the obligation does not come from a loop |
+| `status` | `VERIFIED`, `UNVERIFIED (solver)` or `FAILED` |
+| `backend` | The solver backend that answered, when `status` is `UNVERIFIED (solver)` |
+| `reason` | The one-line reason a solver answer is not a proof |
+| `formula` | The symbolic obligation |
+
+A loop obligation's kind is one label in the human report
+(`loop invariant preservation (line 7)`); `--json` splits it, so a tool reads
+`kind` and `loop_line` instead of parsing the label. The human rendering is
+unchanged:
+
+```json
+{"kind": "postcondition", "loop_line": null, "status": "VERIFIED", "backend": "", "reason": "", "formula": "..."}
+{"kind": "loop invariant preservation", "loop_line": 7, "status": "VERIFIED", "backend": "", "reason": "", "formula": "..."}
+```
 
 With several files, `--json` prints one document per file, in the order
 given (or the sorted directory order), the same concatenated-document
@@ -693,7 +744,10 @@ pylean report increment.py --json
     "obligations": [
       {
         "kind": "postcondition",
+        "loop_line": null,
         "status": "VERIFIED",
+        "backend": "",
+        "reason": "",
         "formula": "Implies(left=Le(left=IntVal(value=0), right=Var(name='x')), right=Eq(left=Add(left=Var(name='x'), right=IntVal(value=1)), right=Add(left=Var(name='x'), right=IntVal(value=1))))"
       }
     ]
@@ -709,7 +763,7 @@ an unresolved obligation. The exit status is the same table for both commands an
 both modes: 0 only for `VERIFIED`, 1 for `PARTIALLY VERIFIED`, `FAILED`, a
 load error or a function the verifier cannot analyse.
 
-## `pylean certificate-verify FILE [--json]`
+## `pylean certificate-verify [FILE | --emit NAME] [--statement NAME] [--json]`
 
 Re-validates a serialised proof certificate with the kernel. `FILE` is a
 JSON document in the shape `ProofCertificate.to_dict()` produces
@@ -783,6 +837,65 @@ With `--json` the result is one object instead of the text:
 
 `axioms` is the footprint recorded in the document; `error` carries the
 rejection reason (or the read/parse error) when `ok` is `false`.
+
+### `--emit NAME`
+
+The producing half: instead of reading a certificate, write the certificate of
+the standard library's declaration `NAME` -- its type as the statement and its
+proof term as the value -- as the same JSON document, on standard output.
+`--json` has no effect here, because the document is already JSON.
+
+```bash
+pylean certificate-verify --emit add_zero > add_zero.json
+pylean certificate-verify add_zero.json
+```
+
+```
+certificate: add_zero
+  kernel version: pylean-kernel-1
+  axioms: none
+  result: VERIFIED
+```
+
+`FILE` and `--emit` are mutually exclusive and one of them is required: giving
+both, or neither, is an argparse usage error (exit 2). An unknown `NAME` prints
+`CERTIFICATE ERROR: unknown declaration: NAME` and exits 1, as does a
+declaration with no proof term to certify (an inductive, for example).
+
+`--statement NAME` additionally requires the certificate to be about the
+declaration `NAME` in the standard library: before the kernel re-checks
+anything, the recorded statement is compared (by definitional equality, since
+it was rebuilt from text) with that declaration's type. A valid certificate
+for a *different* theorem is therefore rejected instead of verified.
+
+```bash
+pylean certificate-verify add_zero.json --statement add_zero
+```
+
+```
+certificate: add_zero
+  kernel version: pylean-kernel-1
+  axioms: none
+  result: VERIFIED
+```
+
+```bash
+pylean certificate-verify certificate.json --statement add_zero
+```
+
+```
+CERTIFICATE ERROR: statement mismatch: the certificate proves (n : Nat) -> ({Eq 1} Nat n n), but add_zero is declared as (n : Nat) -> ({Eq 1} Nat (Nat.add n Nat.zero) n)
+```
+
+A `NAME` the standard library does not declare is an error of its own:
+
+```
+CERTIFICATE ERROR: unknown declaration: no_such_decl_xyz
+```
+
+Without the flag the statement is not compared with anything, which is the
+behaviour above: the certificate's own statement is what the proof is checked
+against.
 
 ## `pylean version`
 

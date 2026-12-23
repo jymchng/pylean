@@ -68,6 +68,19 @@ checker (`KernelError`, kind `meta`), so nothing unproven can slip through.
 | `kernel/recursion.py` | Rejects direct self-reference in definitions; recursion must go through a recursor. |
 | `kernel/certificates.py` | Serialisable `ProofCertificate` plus independent re-validation. |
 
+`Environment` is the symbol table every check goes through, so its lookup
+cost is the kernel's baseline cost.  Declarations are stored in a dict, so
+`find`, `has` and `get` are one hash each; the two queries that used to be
+scans are indexed as well - `decl_names()` sorts once per mutation instead
+of once per call, and `of_kind()` reads a per-kind list - with both indexes
+invalidated by the same mutation counter (`remove` included, and copied by
+`copy()`).  Measured with `python scripts/bench.py --env-size 10000`
+(10,000 synthetic declarations, median ms per sample on this host):
+`decl_names` 0.312 -> 0.050 and `of_kind(DEF)` 0.915 -> 0.058.  `find`,
+`has` and `get` were already dict hits and are unchanged within run-to-run
+noise (about 1.8 / 1.3-1.8 / 2.0 ms for 10,000 calls, before and after);
+the benchmark is stdlib-only and lives in `scripts/bench.py`.
+
 Large elimination from a proposition follows the Coq/Lean singleton rule
 (`kernel/inductives.py`): a `Prop` inductive may eliminate into `Type` only
 when it has at most one constructor and that constructor has no non-proof

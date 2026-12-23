@@ -528,6 +528,10 @@ Nat.mul
 (2 match(es))
 ```
 
+Matches are listed in **sorted name order**, and `--json` prints the same
+order. The order is the environment's cached sorted name list, so it does not
+depend on the order declarations were inserted.
+
 An invalid pattern is one error line naming it and the parser's reason,
 with exit status 1 and no traceback:
 

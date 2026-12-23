@@ -103,25 +103,52 @@ constructor's argument (`Nested.mk : Maybe Nested -> Nested`) both raise
 `PositiveOccurrenceError` with the kernel's message, while a direct recursive
 argument (`Tree.node : Tree -> Tree`) is accepted.
 
-A nested occurrence is rejected even when it is *positive*, and that is the
-answer for the classic nested inductive ``Tree`` with a ``List Tree`` field:
-`tests/kernel/test_nested_inductive.py` declares it and pins
-`PositiveOccurrenceError` with
+A nested occurrence is reasoned about by container.  The classic nested
+inductive ``Tree`` with a ``List Tree`` field is **supported**: the kernel
+maps the induction hypothesis through ``List.rec``, so the case for
+``Tree.node : List Tree -> Tree`` receives a fold
 
 ```
-constructor Tree.node: recursive occurrence of Tree in field 'children' is not strictly positive
+(ih_children : (C : Sort u) -> ((h : Tree) -> motive h -> C -> C) -> C -> C)
 ```
 
-leaving nothing of the declaration in the environment. `List Nat -> Tree` and
-a direct `Tree -> Tree` are accepted as controls, and a nested *member* of a
-mutual block (`Even.node : List Odd -> Even`) is refused the same way. The
-reason is that the kernel generates an induction hypothesis only for a direct
-occurrence of a member applied to its own parameters (indexed and mutual
-blocks included); for a nested occurrence the IH would have to map the
-recursive call through the container (a `List.map`), which the recursor
-generator does not build. Refusing is the honest answer rather than
-installing an eliminator that does not compute; supporting nesting would be a
-new recursor capability, not a bug fix.
+instead of a bare recursive IH.  ``Option`` is supported the same way
+(through ``Option.rec``), and `tests/kernel/test_nested_inductive.py`
+declares both, pins that IH type in the recursor's type (which is
+kernel-checked before installation), and asserts by definitional equality
+that ``size (node [child])`` and ``size (node (some child))`` are
+``1 + size child`` while ``size (node [])`` and ``size (node none)`` are
+``1``.
+
+The container check is one table (`_NESTED_CONTAINERS` in
+`kernel/inductives.py`): an entry names the container, its parameter count and
+constructor shape, and the `Reducer` fold method that builds its value at
+iota.  Adding a container is one entry plus that method, not an if-chain.
+
+The general boundary is named rather than guessed: only the containers in
+that table are mapped.  Another container (``Vec Tree n``) is refused with
+``nested recursive occurrence of Tree inside Vec is not supported; only List
+and Option nest (an indexed container's index is not remapped through the
+fold)``; a nested occurrence of an *indexed* inductive, and a
+nested member of a mutual block, are refused too; and a negative nested
+occurrence stays a ``PositiveOccurrenceError``.  `List Nat -> Tree` and a
+direct `Tree -> Tree` are accepted as controls.  The reason is that a nested
+IH needs the container's own mapped recursor - for ``List`` it is ``List.rec``
+with the motive ``fun _ => C`` and the step ``f h (rec h) ih``, for ``Option``
+``Option.rec`` with ``f a (rec a) z`` - and the generator builds that shape
+only for the containers it knows; an indexed container would need its index
+remapped through the mapped recursor as well.  The container's standard shape
+is checked before the recursor is installed.
+
+The three field sides are pinned as exact strings in
+`tests/kernel/test_nested_inductive.py`. A direct field is the plain IH:
+`(t : Tree) -> (ih_t : (motive t)) -> (motive (Tree.node t))`. A container of a
+type that is *not* the inductive gets an ordinary argument and no IH at all:
+`(children : ({List 1} Nat)) -> (motive (Tree.node children))` - so what
+decides the IH is the occurrence of the inductive inside the container, not
+the container. A container of the inductive gets the fold:
+`(ih_children : (__C : Sort u) -> (__f : (__h : Tree) -> (__ph : (motive __h))
+-> (__acc : __C) -> __C) -> (__z : __C) -> __C)`.
 
 The recursor's iota rule is pinned by `tests/kernel/test_recursor_iota.py`
 for *parameterised* inductives, where the motive is a function of the

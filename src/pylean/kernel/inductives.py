@@ -206,6 +206,13 @@ def _finish_inductive(env, checker, name, levels, self_levels,
         added.append(ctor_decl)
 
     # -- 6. build and install the recursor --------------------------------------------
+    container_names = []
+    for fs in ctor_fields:
+        for _fn, fty in fs:
+            if _nested_element(fty, name) is not None:
+                container_names.append(unfold_app(fty)[0].name)
+    for container in dict.fromkeys(container_names):
+        _require_standard_container(env, container)
     rec_name = name + ".rec"
     rec_type, rec_levels = _build_recursor_type(
         name, levels, params, indices, num_params, num_indices,
@@ -382,6 +389,16 @@ def declare_mutual_inductives(env: Environment,
                                 "in field %d is not strictly positive"
                                 % (cname, other.name, field_pos),
                                 kind="positivity", expr=fty)
+                        if _nested_element(fty, other.name) is not None:
+                            # the block's eliminator gives an IH only for a
+                            # direct member occurrence; a nested one would be
+                            # silently left without one
+                            raise PositiveOccurrenceError(
+                                "constructor %s: nested recursive occurrence "
+                                "of %s is not strictly positive in a mutual "
+                                "block; only direct occurrences are supported"
+                                % (cname, other.name),
+                                kind="positivity", expr=fty)
                     # A cross-member field has to be the other member applied
                     # to this block's own parameters - the mutual recursor's
                     # induction hypothesis reads it as `motive_j field`, and
@@ -512,10 +529,29 @@ def _validate_constructor(checker: TypeChecker,
     for pos, (fname, fty) in enumerate(fields):
         if _occurs_const(fty, ind_name):
             if not _pos_check(fty, ind_name, num_params, pos, 0):
+                container = _nested_container(fty, ind_name)
+                if container and container not in _NESTED_CONTAINERS:
+                    hint = ""
+                    decl = checker.env.find(container)
+                    if isinstance(decl, InductiveDecl) and decl.num_indices:
+                        hint = (" (an indexed container's index is not "
+                                "remapped through the fold)")
+                    raise PositiveOccurrenceError(
+                        "constructor %s: nested recursive occurrence of %s "
+                        "inside %s is not supported; only %s nest%s"
+                        % (ctor_name, ind_name, container,
+                           " and ".join(_NESTED_CONTAINERS), hint),
+                        kind="positivity", expr=fty)
                 raise PositiveOccurrenceError(
                     "constructor %s: recursive occurrence of %s in field "
                     "'%s' is not strictly positive"
                     % (ctor_name, ind_name, fname),
+                    kind="positivity", expr=fty)
+            if _nested_element(fty, ind_name) is not None \
+                    and num_indices > 0:
+                raise PositiveOccurrenceError(
+                    "constructor %s: nested recursive occurrence of an "
+                    "indexed inductive is not supported" % ctor_name,
                     kind="positivity", expr=fty)
             recursive_fields.append(pos)
 
@@ -532,6 +568,83 @@ def _occurs_const(e: Expr, name: str) -> bool:
         if isinstance(node, Const) and node.name == name:
             return True
     return False
+
+
+class _NestedContainer:
+    """One container the kernel can map an induction hypothesis through.
+
+    ``num_params`` is the container's parameter count, ``ctors`` its
+    constructor names (the standard shape the fold is built against) and
+    ``fold`` the ``Reducer`` method that builds the fold value at iota.
+    """
+
+    __slots__ = ("name", "num_params", "ctors", "fold")
+
+    def __init__(self, name: str, num_params: int, ctors: Tuple[str, ...],
+                 fold: str) -> None:
+        self.name = name
+        self.num_params = num_params
+        self.ctors = ctors
+        self.fold = fold
+
+
+# The single table: adding a container is one entry here (and its fold method
+# in `kernel/reduction.py`).  Only containers with a single parameter and no
+# indices are listed; the element must be that parameter.
+_NESTED_CONTAINERS = {
+    "List": _NestedContainer("List", 1, ("List.nil", "List.cons"),
+                             "_fold_list"),
+    "Option": _NestedContainer("Option", 1, ("Option.none", "Option.some"),
+                               "_fold_option"),
+}
+
+
+def _nested_element(fty: Expr, ind_name: str) -> Optional[Expr]:
+    """If ``fty`` is ``K X`` for a supported container ``K`` and ``X`` is a
+    *direct* occurrence of ``ind_name``, return X.
+
+    A supported container is one in `_NESTED_CONTAINERS`; any other nesting
+    stays refused, and so does a deeper one (``List (List T)``), which the
+    fold could not type.
+    """
+    head, args = unfold_app(fty)
+    if not isinstance(head, Const):
+        return None
+    entry = _NESTED_CONTAINERS.get(head.name)
+    if entry is None or len(args) != entry.num_params:
+        return None
+    elem_head, _elem_args = unfold_app(args[0])
+    if isinstance(elem_head, Const) and elem_head.name == ind_name:
+        return args[0]
+    return None
+
+
+def _nested_container(fty: Expr, ind_name: str) -> str:
+    """The name of a non-supported inductive ``fty`` nests ``ind_name`` in."""
+    if isinstance(fty, App):
+        head, args = unfold_app(fty)
+        if (isinstance(head, Const) and head.name != ind_name
+                and any(_occurs_const(a, ind_name) for a in args)):
+            return head.name
+    for child in fty.children():
+        found = _nested_container(child, ind_name)
+        if found:
+            return found
+    return ""
+
+
+def _require_standard_container(env: Environment, container: str) -> None:
+    """The fold is built with the container's own recursor, so the container
+    must have the standard shape recorded in the table."""
+    entry = _NESTED_CONTAINERS[container]
+    decl = env.find(container)
+    if (not isinstance(decl, InductiveDecl)
+            or decl.num_params != entry.num_params
+            or decl.ctors != entry.ctors):
+        raise KernelError(
+            "a nested %s field needs the standard %s (%d parameter(s), %s)"
+            % (container, container, entry.num_params,
+               " and ".join(entry.ctors)), kind="declaration")
 
 
 def _pos_check(ty: Expr, ind_name: str, num_params: int,
@@ -568,6 +681,13 @@ def _pos_check(ty: Expr, ind_name: str, num_params: int,
             if _occurs_const(a, ind_name):
                 return False
         return True
+    # a nested occurrence is allowed only through List, where the recursor
+    # generator can map the induction hypothesis through List.rec; the
+    # element is checked as a field type in its own right (so a negative
+    # occurrence inside the list is still rejected).
+    elem = _nested_element(ty, ind_name)
+    if elem is not None:
+        return _pos_check(elem, ind_name, num_params, field_pos, depth)
     # any other occurrence is nested: reject
     return not _occurs_const(ty, ind_name)
 
@@ -655,7 +775,7 @@ def _build_recursor_type(ind_name: str,
         method_type = _build_method_type(
             telescope, ctor_name, self_levels, params, num_params,
             ctor_fields[k], ctor_recursive[k], ctor_index_args[k],
-            1 + k, motive_applied)
+            1 + k, motive_applied, ind_name, motive_sort)
         mname = "case_" + ctor_name.split(".")[-1]
         binders.append((mname, method_type, BinderInfo.DEFAULT))
         telescope.push(mname)
@@ -951,6 +1071,45 @@ def _fresh_level(levels: Tuple[str, ...]) -> str:
     return candidate
 
 
+def _nested_fold_type(telescope: _Telescope, elem: Expr,
+                      motive_sort: Expr) -> Expr:
+    """The induction hypothesis for a ``List elem`` field: a fold that gives,
+    for every element, the motive at that element.
+
+    ``(C : Sort u) -> ((h : elem) -> motive h -> C -> C) -> C -> C``
+
+    ``telescope`` already holds the method's fields and earlier IHs; the
+    helper pushes and pops its own binders so every reference is by name.
+    """
+    from pylean.kernel.substitution import lift as _lift
+
+    telescope.push("__C")
+    c_binder = ("__C", motive_sort, BinderInfo.IMPLICIT)
+
+    # f : (h : elem) -> motive h -> __C -> __C, built under __C
+    telescope.push("__h")
+    h_dom = _lift(elem, 1)
+    ph_dom = app_n(telescope.ref("motive"), [telescope.ref("__h")])
+    telescope.push("__ph")
+    acc_dom = telescope.ref("__C")
+    telescope.push("__acc")
+    f_body = telescope.ref("__C")
+    for _ in range(3):
+        telescope.pop()
+    f_dom = build_pi([("__h", h_dom, BinderInfo.DEFAULT),
+                      ("__ph", ph_dom, BinderInfo.DEFAULT),
+                      ("__acc", acc_dom, BinderInfo.DEFAULT)], f_body)
+
+    f_binder = ("__f", f_dom, BinderInfo.DEFAULT)
+    telescope.push("__f")
+    z_binder = ("__z", telescope.ref("__C"), BinderInfo.DEFAULT)
+    telescope.push("__z")
+    body = telescope.ref("__C")
+    for _ in range(3):
+        telescope.pop()
+    return build_pi([c_binder, f_binder, z_binder], body)
+
+
 def _build_method_type(telescope: _Telescope,
                        ctor_name: str,
                        ctor_levels: Tuple[Level, ...],
@@ -960,7 +1119,9 @@ def _build_method_type(telescope: _Telescope,
                        recursive_fields: Tuple[int, ...],
                        index_args: List[Expr],
                        binder_offset: int,
-                       motive_applied) -> Expr:
+                       motive_applied,
+                       ind_name: str,
+                       motive_sort: Expr) -> Expr:
     """Minor premise for one constructor, following the Lean layout
     (all fields first, then the induction hypotheses)::
 
@@ -1006,6 +1167,24 @@ def _build_method_type(telescope: _Telescope,
         k_m = binder_offset - 1                 # previous methods
         d1 = k + num_fields - pos
         fty_m = _lift(_lift(fty, d1, 0), k_m, pos + d1)
+
+        # A nested occurrence in a List container: the IH is the fold that
+        # gives the motive for every element (built with List.rec at iota).
+        elem = _nested_element(fty, ind_name)
+        if elem is not None:
+            # map into the IH scope: parameters past the motives/methods,
+            # earlier fields past the later fields and the earlier IHs
+            nested_m = _lift(_lift(fty, binder_offset, pos),
+                             num_fields - pos + k, 0)
+            _list_head, list_args = unfold_app(nested_m)
+            elem_m = list_args[0]
+            ih_binders.append(
+                (ih_name, _nested_fold_type(telescope, elem_m, motive_sort),
+                 BinderInfo.DEFAULT))
+            telescope.push(ih_name)
+            pushed += 1
+            continue
+
         # walk the field's Pi telescope
         tele: List[Tuple[str, Expr]] = []
         t = fty_m

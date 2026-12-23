@@ -45,6 +45,25 @@ from pylean.kernel.universes import substitute_levels
 DEFAULT_FUEL = 200_000
 
 
+def _mentions(e: Expr, name: str) -> bool:
+    """Whether ``e`` contains the constant ``name``."""
+    for node, _ in e._walk_with_depth():
+        if isinstance(node, Const) and node.name == name:
+            return True
+    return False
+
+
+def _nested_entry(domain: Expr):
+    """The table entry for a nested container field type, or None."""
+    from pylean.kernel.inductives import _NESTED_CONTAINERS
+    head, args = unfold_app(domain)
+    if isinstance(head, Const):
+        entry = _NESTED_CONTAINERS.get(head.name)
+        if entry is not None and len(args) == entry.num_params:
+            return entry
+    return None
+
+
 class ReductionError(KernelError):
     """Raised when reduction runs out of fuel or encounters an inconsistent
     environment.
@@ -201,11 +220,125 @@ class Reducer:
                     ctor_args, params, motives, methods))
         else:
             for pos in ctor_decl.recursive_fields:
-                result = App(result, self._recursive_call(
-                    Const(rec.name, rec_levels), ctor_decl, pos,
-                    ctor_args, params, motives, methods))
+                domain = self._field_type(ctor_decl, pos, ctor_args)
+                d_head, d_args = unfold_app(domain)
+                if (_nested_entry(domain) is not None
+                        and _mentions(d_args[0], ctor_decl.induct)):
+                    result = App(result, self._nested_fold_value(
+                        rec, head, ctor_decl, pos, ctor_args, params,
+                        motives, methods, domain))
+                else:
+                    result = App(result, self._recursive_call(
+                        Const(rec.name, rec_levels), ctor_decl, pos,
+                        ctor_args, params, motives, methods))
         self._tick(target)
         return result
+
+    def _nested_fold_value(self, rec: RecursorDecl, head: Const,
+                           ctor: ConstructorDecl, pos: int,
+                           ctor_args: List[Expr], params: List[Expr],
+                           motives: List[Expr], methods: List[Expr],
+                           domain: Expr) -> Expr:
+        """The induction hypothesis for a nested container field: a fold that
+        carries the motive for every element, built with the container's own
+        recursor.
+
+        The shape is ``fun C f z => K.rec (fun _ => C) z (steps...) children``
+        so ``f`` sees each element together with its recursive result.  The
+        container-specific part is one method per entry of the table.
+        """
+        from pylean.kernel.substitution import lift as _lift
+        from pylean.kernel.universes import level_zero, level_one
+
+        ind = self.env.get(ctor.induct)
+        num_params = ind.num_params
+        children = ctor_args[num_params + pos]
+        _lh, largs = unfold_app(domain)
+        elem = largs[0]
+        param_level = level_zero() if ind.is_prop else level_one()
+        motive_level = (head.levels[-1]
+                        if len(head.levels) > len(ind.levels)
+                        else level_zero())
+        entry = _nested_entry(domain)
+        container = self.env.get(entry.name)
+        container_rec = self.env.get(entry.name + ".rec")
+        # the container's own universe parameters are instantiated at the
+        # element's level; its last recursor level is the motive's
+        container_levels = (param_level,) * len(container.levels)
+        rec_levels = tuple(
+            motive_level if i == len(container_rec.levels) - 1
+            else param_level
+            for i in range(len(container_rec.levels)))
+        ctx = {
+            "rec": rec, "head": head, "elem": elem, "children": children,
+            "motive": motives[0], "param_level": param_level,
+            "motive_level": motive_level, "params": params,
+            "motives": motives, "methods": methods,
+            "elem_idx": unfold_app(elem)[1][num_params:],
+            "container_levels": container_levels, "rec_levels": rec_levels,
+        }
+        fold = getattr(self, entry.fold)
+
+        def f_type(k: int) -> Expr:
+            # k outer local binders (C is the outermost)
+            return Pi("__h", _lift(elem, k),
+                      Pi("__ph", app_n(_lift(ctx["motive"], k + 1), [Var(0)]),
+                         Pi("__acc", Var(k + 1), Var(k + 2))))
+
+        def build(k: int) -> Expr:
+            if k == 3:
+                return fold(ctx, 3)
+            if k == 0:
+                return Lam("__C", Sort(motive_level), build(1))
+            if k == 1:
+                return Lam("__f", f_type(1), build(2))
+            return Lam("__z", Var(1), build(3))
+
+        return build(0)
+
+    def _nested_r_call(self, ctx: dict, h: Expr, k: int) -> Expr:
+        """The recursive result on element ``h``, with ``k`` local binders."""
+        from pylean.kernel.substitution import lift as _lift
+        return app_n(
+            Const(ctx["rec"].name, ctx["head"].levels),
+            [_lift(x, k) for x in
+             list(ctx["params"]) + list(ctx["motives"]) + list(ctx["methods"])]
+            + [_lift(x, k) for x in ctx["elem_idx"]]
+            + [h])
+
+    def _fold_list(self, ctx: dict, k: int) -> Expr:
+        from pylean.kernel.substitution import lift as _lift
+        elem = ctx["elem"]
+        param_level = ctx["param_level"]
+        list_ty = app_n(Const("List", ctx["container_levels"]), [elem])
+        motive_list = Lam("__l", _lift(list_ty, k), Var(k))
+        h_dom = _lift(elem, k)
+        t_dom = _lift(list_ty, k + 1)
+        ih_dom = Var(k + 1)
+        r_h = self._nested_r_call(ctx, Var(2), k + 3)
+        cons_body = App(App(App(Var(k + 1), Var(2)), r_h), Var(0))
+        case_cons = Lam("__h", h_dom,
+                        Lam("__t", t_dom,
+                            Lam("__ih", ih_dom, cons_body)))
+        return app_n(
+            Const("List.rec", ctx["rec_levels"]),
+            [_lift(elem, k), motive_list, Var(0), case_cons,
+             _lift(ctx["children"], k)])
+
+    def _fold_option(self, ctx: dict, k: int) -> Expr:
+        from pylean.kernel.substitution import lift as _lift
+        elem = ctx["elem"]
+        param_level = ctx["param_level"]
+        opt_ty = app_n(Const("Option", ctx["container_levels"]), [elem])
+        motive_opt = Lam("__o", _lift(opt_ty, k), Var(k))
+        r_a = self._nested_r_call(ctx, Var(0), k + 1)
+        # one element, then the base value: f a (rec a) z
+        case_some = Lam("__a", _lift(elem, k),
+                        App(App(App(Var(k - 1), Var(0)), r_a), Var(1)))
+        return app_n(
+            Const("Option.rec", ctx["rec_levels"]),
+            [_lift(elem, k), motive_opt, Var(0), case_some,
+             _lift(ctx["children"], k)])
 
     def _recursive_call(self, rec_const: Const, ctor: ConstructorDecl,
                         pos: int, ctor_args: List[Expr],

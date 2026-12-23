@@ -112,11 +112,26 @@ with a corrupted proof term, axiom list or kernel version are rejected.
 ### Elaboration
 
 - `elaboration/metavariables.py` implements `MetaContext`: expected types,
-  assignments and an occurs check.
+  assignments, an occurs check and, when the caller records it, the local
+  context each metavariable was created in.
 - `elaboration/unification.py` implements first-order unification of
   application spines, metavariable assignment, Miller pattern unification
   and structural descent through lambdas and Pis. Outside the pattern
   fragment it reports failure rather than guessing.
+
+A metavariable the unifier cannot solve is an `UnsolvedMetaError`: still a
+`UnificationError` for the unifier's callers, and a `KernelError` whose
+`render()` names the expected type, the actual term and the context. For
+`?m0 : Nat` created under `x : Nat`, unifying it with `?m0 Nat.zero` prints:
+
+```
+KERNEL ERROR (meta): occurs check failed: ?m0 occurs in (?m0 Nat.zero)
+  expression: ?m0
+  expected:   Nat
+  actual:     (?m0 Nat.zero)
+  context:
+    x : Nat
+```
 
 ### Tactics
 

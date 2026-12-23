@@ -36,6 +36,8 @@ from pylean.kernel.substitution import lift, lower
 from pylean.kernel.reduction import Reducer
 from pylean.kernel.conversion import Converter
 from pylean.elaboration.metavariables import MetaContext
+from pylean.kernel.context import LocalContext
+from pylean.kernel.typecheck import KernelError
 
 
 class UnificationError(Exception):
@@ -44,6 +46,26 @@ class UnificationError(Exception):
         super().__init__(message)
         self.left = left
         self.right = right
+
+
+class UnsolvedMetaError(UnificationError, KernelError):
+    """A metavariable the unifier cannot solve.
+
+    It is both a ``UnificationError`` (the unifier's own failure, so every
+    existing ``except UnificationError`` site keeps working) and a
+    ``KernelError``, whose ``render()`` prints the expected type, the actual
+    term and the metavariable's local context.  A bare failure tells the
+    user nothing about which metavariable was stuck or what was in scope;
+    the two types and the context are what says what to fix.
+    """
+
+    def __init__(self, message: str, meta: Meta, expected: Expr,
+                 actual: Expr, context: Optional[LocalContext] = None) -> None:
+        KernelError.__init__(self, message, kind="meta", expr=meta,
+                             expected=expected, actual=actual,
+                             context=context)
+        self.left = meta
+        self.right = actual
 
 
 class Unifier:
@@ -153,9 +175,11 @@ class Unifier:
         if self.metas.is_assigned(m.id):
             return self.unify(self.metas.assignment(m.id), other)
         if self._occurs(m, other):
-            raise UnificationError(
-                "occurs check failed: ?m%d occurs in %s" % (m.id, other.to_string()),
-                m, other)
+            raise UnsolvedMetaError(
+                "occurs check failed: ?m%d occurs in %s"
+                % (m.id, other.to_string()),
+                m, self.metas.meta_type(m.id), other,
+                self.metas.meta_context(m.id))
         self.metas.assign(m.id, other)
         return True
 
@@ -185,14 +209,18 @@ class Unifier:
         if self.metas.is_assigned(m.id):
             return self.unify(app_n(self.metas.assignment(m.id), list(spine)), other)
         if self._occurs(m, other):
-            raise UnificationError("occurs check failed for pattern metavariable")
+            raise UnsolvedMetaError(
+                "occurs check failed for pattern metavariable",
+                m, self.metas.meta_type(m.id), other,
+                self.metas.meta_context(m.id))
 
         var = spine[0]
         assert isinstance(var, Var)
         mty = self.reducer.whnf(self.metas.meta_type(m.id))
         if not isinstance(mty, Pi):
-            raise UnificationError(
-                "pattern unification requires a Pi-typed metavariable")
+            raise UnsolvedMetaError(
+                "pattern unification requires a Pi-typed metavariable",
+                m, mty, other, self.metas.meta_context(m.id))
         domain = mty.domain
         binder_name = mty.name
 

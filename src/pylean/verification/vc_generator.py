@@ -769,9 +769,27 @@ class VerificationReport:
                          "verified.")
             lines.append("Result:  VERIFIED")
         elif self.partially_verified:
-            lines.append("Result:  PARTIALLY VERIFIED "
-                         "(some obligations are only solver-checked and are "
-                         "NOT theorems)")
+            # "Partial" covers two different things and the message has to
+            # keep them apart: an obligation that is only solver-checked is
+            # evidence but not a theorem, while a FAILED one is no evidence at
+            # all. Naming the counts says which, and a zero count is left out
+            # so a report with no solver answer never mentions one.
+            failed = 0
+            solver = 0
+            for o in self.obligations:
+                if o.status == "FAILED":
+                    failed += 1
+                elif o.status == "UNVERIFIED (solver)":
+                    solver += 1
+            parts = []
+            if failed:
+                parts.append("%d failed" % failed)
+            if solver:
+                parts.append("%d solver-only (not theorems)" % solver)
+            if not parts:
+                parts.append("some obligations are unresolved")
+            lines.append("Result:  PARTIALLY VERIFIED ("
+                         + ", ".join(parts) + ")")
         else:
             lines.append("Result:  FAILED (obligations remain unresolved)")
         if self.used_axioms:

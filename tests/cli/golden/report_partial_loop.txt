@@ -12,4 +12,4 @@ Obligations:
   [VERIFIED] postcondition: ((0 <= n) -> ((i!1 == 0) -> (i!1 == 0)))
          linear identity over Nat (kernel-checked)
 
-Result:  PARTIALLY VERIFIED (some obligations are only solver-checked and are NOT theorems)
+Result:  PARTIALLY VERIFIED (1 failed)

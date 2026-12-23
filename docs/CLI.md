@@ -717,7 +717,7 @@ Obligations:
   [VERIFIED] postcondition: ((0 <= n) -> ((i!1 == 0) -> (i!1 == 0)))
          linear identity over Nat (kernel-checked)
 
-Result:  PARTIALLY VERIFIED (some obligations are only solver-checked and are NOT theorems)
+Result:  PARTIALLY VERIFIED (1 failed)
 ```
 
 Solver-only evidence, which is never a theorem:
@@ -732,7 +732,7 @@ Obligations:
   [UNVERIFIED (solver: z3)] loop exit (line 7): (((0 <= i!1) and (n < i!1)) -> (i!1 == n))
   [UNVERIFIED (solver: sympy)] postcondition: ((0 <= n) -> (0 <= n))
 
-Result:  PARTIALLY VERIFIED (some obligations are only solver-checked and are NOT theorems)
+Result:  PARTIALLY VERIFIED (2 solver-only (not theorems))
 ```
 
 Regenerate them deliberately with

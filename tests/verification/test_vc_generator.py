@@ -1318,8 +1318,10 @@ class TestVerifyProgram:
         assert "Function: unsafe_div" in text
         assert "[FAILED] division safety" in text
         assert "[VERIFIED] postcondition" in text
-        assert "Result:  PARTIALLY VERIFIED" in text
-        assert "NOT theorems" in text
+        # One obligation failed and none was solver-checked, so the message
+        # says exactly that and does not carry the solver's warning.
+        assert "Result:  PARTIALLY VERIFIED (1 failed)" in text
+        assert "solver" not in text
 
     def test_wrong_postcondition_fails(self):
         report = verify_program(wrong)

@@ -54,6 +54,13 @@ conversion checking can assign metavariables during elaboration. A proof
 term containing an *unassigned* metavariable is rejected by the type
 checker (`KernelError`, kind `meta`), so nothing unproven can slip through.
 
+That import graph is not maintained by hand: `tests/kernel/test_tcb_document.py`
+parses the module list in [trusted_computing_base.md](trusted_computing_base.md)
+and compares it with the kernel's real imports (read from the sources' ASTs,
+lazy imports included), so a kernel module that starts importing something
+outside the list - or a kernel file the document does not name - fails a test
+rather than a review.
+
 | Module | Responsibility |
 | --- | --- |
 | `kernel/expressions.py` | The term language: `Sort`, `Var`, `Const`, `App`, `Lam`, `Pi`, `Let`, `Meta`; de Bruijn indices; `BinderInfo`. |

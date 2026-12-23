@@ -125,3 +125,38 @@ def test_norm_num_leaves_distinct_variables_unsolved(env):
     """``a - 0 = b`` normalises to ``a = b``, which is not provable."""
     stmt = Pi("a", Nat, Pi("b", Nat, _eq(_sub(Var(1), _ZERO), Var(0))))
     assert _run(env, stmt, num_intros=2) is None
+
+
+def test_a_failed_norm_num_names_the_goal_it_could_not_close(env):
+    """The failure result carries the goal, rendered, so the caller can say
+    which obligation stopped it - and the goal is still open and unassigned,
+    never reported as proved."""
+    stmt = Pi("n", Nat, _eq(_sub(Var(0), _succ(_ZERO)), Var(0)))
+    metas = MetaContext()
+    root = metas.new_meta(stmt, 0)
+    state = ProofState(env, metas, Goal(LocalContext(), stmt, root, "t"))
+    with CURRENT.run(state):
+        intro("n")
+        result = norm_num_goal(state)
+        assert not result
+        assert "Nat.sub" in result.goal, result.goal
+        assert state.goals, "the failed norm_num dropped the goal"
+        assert metas.deref(state.goals[0].mvar) == state.goals[0].mvar, \
+            "the failed norm_num assigned the goal metavariable"
+
+
+def test_a_closed_norm_num_carries_no_goal(env):
+    """The success path is unaffected: closed is true and there is no reason."""
+    two = _succ(_succ(_ZERO))
+    three = _succ(_succ(_succ(_ZERO)))
+    five = _succ(_succ(_succ(_succ(_succ(_ZERO)))))
+    stmt = _eq(_add(two, three), five)
+    metas = MetaContext()
+    root = metas.new_meta(stmt, 0)
+    state = ProofState(env, metas, Goal(LocalContext(), stmt, root, "t"))
+    with CURRENT.run(state):
+        result = norm_num_goal(state)
+        assert result
+        assert result.closed is True
+        assert result.goal == ""
+        assert state.goals == []

@@ -21,6 +21,7 @@ from pylean.verification.semantics import (
     Not,
     Or,
     Var,
+    to_string,
 )
 
 X, Y = Var("x"), Var("y")
@@ -56,7 +57,20 @@ class TestDefaultDischarger:
         status, detail, _ = default_discharger(Eq(X, IntVal(3)))
         assert status == "FAILED"
         assert detail.startswith("not discharged automatically")
-        assert detail.endswith("certificate is required)")
+
+    def test_a_failed_obligation_names_the_goal_it_could_not_discharge(self):
+        """The FAILED reason carries the goal, so a report with several
+        obligations says which one stopped the checker - and the status is
+        FAILED, never VERIFIED."""
+        formula = Eq(X, IntVal(3))
+        status, detail, _ = default_discharger(formula)
+        assert status == "FAILED"
+        assert detail.endswith("for goal: " + to_string(formula)), detail
+
+    def test_a_verified_obligation_is_unaffected(self):
+        status, detail, _ = default_discharger(Eq(X, X))
+        assert status == "VERIFIED"
+        assert "for goal:" not in detail
 
     def test_nonzero_division_is_not_discharged(self):
         """Guard obligations like not (y == 0) stay FAILED -- the checker

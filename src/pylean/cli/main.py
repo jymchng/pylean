@@ -5,7 +5,8 @@ Commands::
     pylean check file.py [file.py ...] [--json]
                                  elaborate and check theorems in files or
                                  directories
-    pylean prove file.py [--json] check statements, then theorem/proof pairs
+    pylean prove file.py [--json] [--timeout S]
+                                 check statements, then theorem/proof pairs
     pylean interactive [file.py]  start an interactive proof session
     pylean inspect NAME [--json]  show a declaration (or a loaded module's
                                  declarations) and its dependencies
@@ -26,6 +27,7 @@ import argparse
 import json
 import signal
 import sys
+import time
 from typing import List, Optional
 
 from pylean.version import __version__
@@ -43,33 +45,51 @@ def _load_user_module(env: Environment, path: str) -> List[str]:
 
 
 class CheckTimeout(Exception):
-    """Raised when the ``check --timeout`` bound expires for one file."""
+    """Raised when a ``--timeout`` bound expires (``check`` or ``prove``)."""
 
 
 def _timeout_handler(signum, frame) -> None:
     raise CheckTimeout()
 
 
-def _load_with_timeout(env: Environment, path: str, timeout: Optional[float]):
-    """Load one module, bounded by ``timeout`` seconds when it is given.
+def _run_with_timeout(timeout: Optional[float], fn):
+    """Run ``fn``, interrupted by ``CheckTimeout`` after ``timeout`` seconds.
 
-    The bound is a ``SIGALRM`` timer around the in-process load: the kernel
-    checker is ordinary Python, so the signal interrupts it at the next
-    bytecode and the ``CheckTimeout`` unwinds through ``ModuleManager.load``'s
-    ``finally`` (environment restored, load stack popped) instead of leaving a
-    half-loaded module behind. ``None`` keeps the unbounded behaviour.
+    The bound is a ``SIGALRM`` timer: the kernel checker is ordinary Python,
+    so the signal interrupts it at the next bytecode and the ``CheckTimeout``
+    unwinds through the caller's ``finally`` blocks instead of leaving a
+    half-loaded module behind.  ``None`` keeps the unbounded behaviour.
     """
     if timeout is None:
-        return _load_user_module(env, path)
+        return fn()
     if not hasattr(signal, "SIGALRM"):
         raise RuntimeError("--timeout is not supported on this platform")
     previous = signal.signal(signal.SIGALRM, _timeout_handler)
     signal.setitimer(signal.ITIMER_REAL, timeout)
     try:
-        return _load_user_module(env, path)
+        return fn()
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def _load_with_timeout(env: Environment, path: str, timeout: Optional[float]):
+    """Load one module, bounded by ``timeout`` seconds when it is given."""
+    return _run_with_timeout(timeout, lambda: _load_user_module(env, path))
+
+
+def _deadline_left(deadline: Optional[float]) -> Optional[float]:
+    """Seconds left before ``deadline``; raises once it has passed.
+
+    A zero or negative bound would *disable* ``setitimer`` rather than fire
+    immediately, so an expired deadline is raised here instead of armed.
+    """
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise CheckTimeout()
+    return remaining
 
 
 def _seconds_text(seconds: float) -> str:
@@ -229,6 +249,15 @@ def _prove_entries(jobs, failed_at: Optional[int] = None,
                 proof = "failed"
         entries.append({"name": name, "statement": "ok", "proof": proof})
     return entries
+
+
+def _print_proved(jobs, upto: int) -> None:
+    """List the theorems proved before a timeout stopped the file."""
+    if upto <= 0:
+        return
+    print("proved %d theorem(s) before the timeout:" % upto)
+    for thm_name, _, _ in jobs[:upto]:
+        print("  " + thm_name)
 
 
 def _prove_json_payload(path: str, ok: bool, statements_checked: int,
@@ -406,22 +435,34 @@ def cmd_prove(args) -> int:
         name = STDIN_NAME
         path = tmp
     try:
-        return _prove_one(name, path, as_json)
+        return _prove_one(name, path, as_json,
+                          getattr(args, "timeout", None))
     finally:
         if tmp:
             _remove_modules([tmp])
 
 
-def _prove_one(name: str, path: str, as_json: bool) -> int:
+def _prove_one(name: str, path: str, as_json: bool,
+               timeout: Optional[float] = None) -> int:
     """The body of ``prove`` for one already-materialised module."""
     from pylean import api
     from pylean.tactics.engine import TacticError
 
     env = api.reset_environment()
+    deadline = None if timeout is None else time.monotonic() + timeout
     jobs = []
     api._DEFERRED_PROOFS = jobs
     try:
-        _load_user_module(env, path)
+        _load_with_timeout(env, path, _deadline_left(deadline))
+    except CheckTimeout:
+        message = "TIMEOUT: checking stopped after " + _seconds_text(timeout)
+        if as_json:
+            _emit_json(_prove_json_payload(
+                name, False, len(jobs),
+                _prove_entries(jobs, proofs_run=False), message))
+        else:
+            print(message, file=sys.stderr)
+        return 1
     except KernelError as e:
         message = "STATEMENT ERROR:\n" + e.render()
         if as_json:
@@ -448,7 +489,21 @@ def _prove_one(name: str, path: str, as_json: bool) -> int:
         sys.stdout.flush()
     for index, (thm_name, statement, proof_fn) in enumerate(jobs):
         try:
-            api._check_proof(env, thm_name, statement, proof_fn)
+            _run_with_timeout(
+                _deadline_left(deadline),
+                lambda: api._check_proof(env, thm_name, statement,
+                                         proof_fn))
+        except CheckTimeout:
+            message = ("TIMEOUT: proving stopped after "
+                       + _seconds_text(timeout))
+            if as_json:
+                _emit_json(_prove_json_payload(
+                    name, False, len(jobs),
+                    _prove_entries(jobs, failed_at=index), message))
+            else:
+                print(message, file=sys.stderr)
+                _print_proved(jobs, index)
+            return 1
         except (KernelError, TacticError) as e:
             detail = e.render() if isinstance(e, KernelError) else str(e)
             message = "PROOF ERROR (%s):\n%s" % (thm_name, detail)
@@ -939,6 +994,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file")
     p.add_argument("--json", action="store_true",
                    help="print a machine-readable result")
+    p.add_argument("--timeout", type=_positive_seconds, default=None,
+                   metavar="SECONDS",
+                   help="stop proving a file after SECONDS and report a "
+                        "timeout")
     p.set_defaults(fn=cmd_prove)
 
     p = sub.add_parser("interactive", help="interactive proof session")

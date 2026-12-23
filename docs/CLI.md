@@ -272,6 +272,33 @@ PROOF ERROR (unfinished):
 proof of unfinished is incomplete: 1 goal(s) remain
 ```
 
+### `pylean prove FILE --timeout SECONDS`
+
+`--timeout SECONDS` bounds the run for one file, the same bound `check
+--timeout` applies: statement checking and every proof share one deadline.
+When it expires the run is stopped and reported as a timeout, a status
+rather than a crash:
+
+```bash
+pylean prove hard.py --timeout 5
+```
+
+```
+checked 2 statement(s)
+TIMEOUT: proving stopped after 5s
+proved 1 theorem(s) before the timeout:
+  first
+```
+
+The `TIMEOUT:` line goes to standard error, the theorems proved before it
+are listed on standard output, and the exit status is 1. A timeout during
+statement checking prints `TIMEOUT: checking stopped after 5s` instead.
+With `--json` the document has `"ok": false`, its `error` starts with
+`TIMEOUT:`, the already-proved theorems are `"proof": "ok"`, the one that
+timed out is `"proof": "failed"`, and later ones are `"not_run"`. The flag
+is optional and a run without it is unbounded, as before; `SECONDS` must be
+positive.
+
 ### `pylean prove FILE --json`
 
 With `--json` the command prints one JSON object on standard output

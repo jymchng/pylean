@@ -903,6 +903,51 @@ def test_search_lists_all_matches(capsys):
     assert out.strip().endswith("(9 match(es))")
 
 
+def test_search_takes_a_regex_wildcard(capsys):
+    """``Nat.*`` is a regular expression: every ``Nat``-prefixed name matches."""
+    import re
+    assert main(["search", "Nat.*"]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    names = lines[:-1]
+    assert "Nat" in names and "Nat.add" in names
+    assert all(re.search("Nat.*", n) for n in names)
+    assert lines[-1] == "(%d match(es))" % len(names)
+
+
+def test_search_takes_a_character_class(capsys):
+    """``[a-z]+_assoc`` matches each ``*_assoc`` lemma, and nothing else."""
+    import re
+    assert main(["search", "[a-z]+_assoc"]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    names = lines[:-1]
+    for expected in ("add_assoc", "mul_assoc"):
+        assert expected in names
+    assert all(re.fullmatch("[a-z]+_assoc", n) for n in names)
+    assert lines[-1] == "(%d match(es))" % len(names)
+
+
+def test_search_invalid_pattern_is_a_clear_error(capsys):
+    """An invalid regex is one error line naming it, exit 1, no traceback."""
+    assert main(["search", "("]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "invalid search pattern" in captured.err
+    assert "'('" in captured.err
+    assert "unterminated subpattern" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_search_json_keeps_the_human_order_for_a_regex(capsys):
+    """--json stays one array, in the order the human output lists."""
+    assert main(["search", "mul_[a-z]+", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert isinstance(payload, list) and payload
+    assert main(["search", "mul_[a-z]+"]) == 0
+    human = capsys.readouterr().out.splitlines()
+    assert [entry["name"] for entry in payload] == human[:-1]
+    assert human[-1] == "(%d match(es))" % len(payload)
+
+
 def test_build_parser_search_json_flag():
     """``--json`` is optional and defaults to off for search."""
     parser = build_parser()

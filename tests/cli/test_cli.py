@@ -895,10 +895,11 @@ def test_search_lists_all_matches(capsys):
     """The substring search matches anywhere in the declaration name."""
     assert main(["search", "mul"]) == 0
     out = capsys.readouterr().out
-    for expected in ("Nat.mul", "mul_zero", "mul_succ", "zero_mul",
-                     "succ_mul", "mul_comm", "mul_one", "one_mul"):
+    for expected in ("Nat.mul", "mul_assoc", "mul_zero", "mul_succ",
+                     "zero_mul", "succ_mul", "mul_comm", "mul_one",
+                     "one_mul"):
         assert expected in out
-    assert out.strip().endswith("(8 match(es))")
+    assert out.strip().endswith("(9 match(es))")
 
 
 def test_build_parser_search_json_flag():
@@ -930,7 +931,7 @@ def test_search_json_many_matches_keep_the_human_order(capsys):
     human = capsys.readouterr().out.splitlines()
     assert [entry["name"] for entry in payload] == human[:-1]
     assert human[-1] == "(%d match(es))" % len(payload)
-    assert len(payload) == 8
+    assert len(payload) == 9
     for entry in payload:
         assert set(entry) == {"name", "kind", "type"}
         assert entry["kind"] in ("def", "theorem", "axiom", "inductive",

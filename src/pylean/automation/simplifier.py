@@ -39,6 +39,9 @@ SIMPLE_SIMP_LEMMAS = [
     ("add_succ", False),        # n + succ m = succ (n + m)
     ("add_assoc", False),       # (a + b) + c = a + (b + c)
     ("add_right_comm", False),  # (a + b) + c = (a + c) + b
+    ("mul_assoc", False),       # (a * b) * c = a * (b * c)
+    ("left_distrib", False),    # (a + b) * c = a * c + b * c
+    ("right_distrib", False),   # a * (b + c) = a * b + a * c
     ("add_comm", True),         # n + m = m + n   (ordered)
     ("mul_comm", True),         # n * m = m * n   (ordered)
     # order lemmas: propositions rather than equations, so they are closing
@@ -90,6 +93,24 @@ def simp_goal(state) -> bool:
     while state.goals and attempts < max_attempts:
         attempts += 1
         stepped = False
+        # Close what is already closed before rewriting: a goal that is
+        # reflexive (or a hypothesis) needs no lemma, and a rewrite could
+        # otherwise move it away from the answer - `a * (b + c) = a * b + a * c`
+        # becomes `X = X` after `right_distrib`, and `add_comm` used to rewrite
+        # one side of that away instead of leaving it to rfl.
+        before = len(state.goals)
+        for closer in (tactic_rfl, tactic_assumption):
+            try:
+                closer()
+            except TacticError:
+                continue
+            if len(state.goals) < before:
+                progress = True
+                stepped = True
+                consecutive_no_progress = 0
+                break
+        if stepped:
+            continue
         for lemma_name, ordered in ordered_lemmas(SIMPLE_SIMP_LEMMAS):
             decl = state.env.find(lemma_name)
             if decl is None:
@@ -102,19 +123,6 @@ def simp_goal(state) -> bool:
             if _try_close_lemma(state, lemma_name, decl.type):
                 stepped = True
                 progress = True
-                consecutive_no_progress = 0
-                break
-        if stepped:
-            continue
-        before = len(state.goals)
-        for closer in (tactic_rfl, tactic_assumption):
-            try:
-                closer()
-            except TacticError:
-                continue
-            if len(state.goals) < before:
-                progress = True
-                stepped = True
                 consecutive_no_progress = 0
                 break
         if stepped:
@@ -147,8 +155,9 @@ def _try_rewrite_lemma(state, lemma_name: str, lemma_ty: Expr,
     if found is None:
         return False
     binding, path = found
-    if ordered and _term_order(lhs_pattern) <= _term_order(rhs_pattern):
-        return False
+    # (the ordered check is on the *instantiated* equation, below: the pattern's
+    # own order is direction-blind, so `mul_comm` would rewrite `b * a` back to
+    # `a * b` forever)
     proof = state.env.get(lemma_name).value
     concrete_proof = instantiate_proof(proof, binding, num_binders)
     # the concrete equation: instantiate the lemma's STATEMENT, not the
@@ -160,6 +169,8 @@ def _try_rewrite_lemma(state, lemma_name: str, lemma_ty: Expr,
         return False
     eq_ty, (_ty, lhs_c, rhs_c) = concrete_eq
     if lhs_c == rhs_c:
+        return False
+    if ordered and _term_order(lhs_c) <= _term_order(rhs_c):
         return False
     tc = TypeChecker(state.env, metas=state.metas)
     try:

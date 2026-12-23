@@ -47,9 +47,15 @@ checked against the code in this repository.
 
 These are limitations visible in the code today, not promises.
 
-- **Solver certificate reconstruction is not implemented.** A `z3` or
-  `sympy` answer is always `UNVERIFIED (solver)` and never enters the
-  environment (`src/pylean/solvers/certificate.py`).
+- **Solver certificate reconstruction is only the reflexivity slice.**
+  A `z3` or `sympy` answer is `UNVERIFIED (solver)` unless the kernel can
+  close the goal itself: an `unsat` answer triggers a `Nat`-fragment
+  translation proved by `Eq.refl` and checked with
+  `TypeChecker.check_proof`, which is what makes that one case
+  `VERIFIED` (`src/pylean/verification/discharge.py`). No backend
+  produces a certificate of its own yet
+  (`src/pylean/solvers/certificate.py`), so a goal the kernel cannot
+  decide stays unverified however sure the solver is.
 - **No general recursion.** Only structural recursion through recursors is
   expressible (`kernel/recursion.py`).
 - **Unification is limited to the pattern fragment** and first-order

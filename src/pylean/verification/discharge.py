@@ -107,6 +107,15 @@ def solver_discharger(formula: Sym) -> Tuple[str, str, List[str]]:
         if answer is None:
             continue
         if answer == "unsat":
+            # The solver's answer is not the proof.  Before calling it
+            # unverified, try the one certificate reconstruction this slice
+            # can do: a kernel-checked reflexivity proof of the goal.  Only a
+            # proof the kernel accepts turns the obligation VERIFIED.
+            proof = kernel_reflexivity_proof(formula)
+            if proof is not None:
+                return ("VERIFIED",
+                        "kernel-checked reflexivity of the translated goal "
+                        "(the solver's unsat answer is not the proof)", [])
             return ("UNVERIFIED (solver: %s)" % name,
                     "the solver answered unsat; no certificate "
                     "reconstruction", [])
@@ -114,6 +123,111 @@ def solver_discharger(formula: Sym) -> Tuple[str, str, List[str]]:
             return ("FAILED",
                     "the solver found a counterexample (answered sat)", [])
     return status, detail, axioms
+
+
+# ---------------------------------------------------------------------------
+# the first slice of certificate reconstruction
+# ---------------------------------------------------------------------------
+
+# _KERNEL_MAX_NUMERAL bounds the numerals the translation below builds, so a
+# huge literal cannot make one obligation allocate a term of unbounded size.
+_KERNEL_MAX_NUMERAL = 4096
+
+
+def _kernel_env():
+    """The standard-library environment, built once and reused.
+
+    A proof is checked against the kernel's own definitions of `Nat`, `Eq`,
+    `Nat.add` and `Nat.mul`, so the environment has to hold them; building it
+    per obligation would make every discharged obligation pay for the whole
+    standard library.
+    """
+    global _KERNEL_ENV
+    if _KERNEL_ENV is None:
+        from pylean.stdlib import build_stdlib
+        _KERNEL_ENV = build_stdlib()
+    return _KERNEL_ENV
+
+
+_KERNEL_ENV = None
+
+
+def _nat_numeral(n: int):
+    from pylean.kernel import Const, App
+    e = Const("Nat.zero")
+    k = 0
+    while k < n:
+        e = App(Const("Nat.succ"), e)
+        k += 1
+    return e
+
+
+def _kernel_term(e: Sym, ctx):
+    """The kernel `Nat` term for ``e``, or None outside the faithful fragment.
+
+    Only non-negative numerals, variables, addition and multiplication are
+    translated: every such term is non-negative, so `Nat`'s (truncating)
+    operations agree with the unbounded-integer semantics there.  Subtraction,
+    division, modulo, negation and list operations are left out because a
+    truncated result would be a different claim, and a proof of the wrong
+    claim is worse than no proof.
+    """
+    from pylean.kernel import Const, App, Var as KVar
+    if isinstance(e, IntVal):
+        if e.value < 0 or e.value > _KERNEL_MAX_NUMERAL:
+            return None
+        return _nat_numeral(e.value)
+    if isinstance(e, Var):
+        found = ctx.find(e.name)
+        if found is None:
+            return None
+        return KVar(found[0])
+    if isinstance(e, Add):
+        left = _kernel_term(e.left, ctx)
+        right = _kernel_term(e.right, ctx)
+        if left is None or right is None:
+            return None
+        return App(App(Const("Nat.add"), left), right)
+    if isinstance(e, Mul):
+        left = _kernel_term(e.left, ctx)
+        right = _kernel_term(e.right, ctx)
+        if left is None or right is None:
+            return None
+        return App(App(Const("Nat.mul"), left), right)
+    return None
+
+
+def kernel_reflexivity_proof(formula: Sym):
+    """A kernel-checked proof of ``formula`` by reflexivity, or None.
+
+    The translation is the SMT-LIB fragment's arithmetic read as `Nat` terms
+    (see :func:`_kernel_term`), and the proof is `Eq.refl` at the left side:
+    the kernel then has to convert both sides itself, which is what makes the
+    result a theorem rather than a solver's opinion.  A formula the kernel
+    does not accept answers None, and the caller keeps its honest
+    `UNVERIFIED (solver: ..)`.
+    """
+    from pylean.kernel import (
+        Const, App, LocalContext, TypeChecker, KernelError, level_one,
+    )
+    f = simplify(formula)
+    if not isinstance(f, Eq):
+        return None
+    ctx = LocalContext()
+    for name in free_vars(f):
+        ctx = ctx.push(name, Const("Nat"))
+    lhs = _kernel_term(f.left, ctx)
+    rhs = _kernel_term(f.right, ctx)
+    if lhs is None or rhs is None:
+        return None
+    nat = Const("Nat")
+    statement = App(App(App(Const("Eq", (level_one(),)), nat), lhs), rhs)
+    proof = App(App(Const("Eq.refl", (level_one(),)), nat), lhs)
+    try:
+        TypeChecker(_kernel_env()).check_proof(proof, statement, ctx)
+    except KernelError:
+        return None
+    return proof
 
 
 def smt_of(e: Sym) -> Optional[str]:

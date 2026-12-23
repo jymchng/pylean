@@ -8,12 +8,14 @@ are re-checked by the kernel here.
 import pytest
 
 from pylean.kernel import (
+    App,
     Const,
     Converter,
     DeclarationKind,
     Environment,
     TheoremDecl,
     TypeChecker,
+    app_n,
     level_one,
 )
 from pylean.logic.named import (
@@ -85,7 +87,8 @@ def test_euclid_theorem_and_corollary_are_kernel_checked(primes_env):
     env, _ = primes_env
     tc = TypeChecker(env)
     for name in ("exists_prime_gt", "no_finite_primes",
-                 "two_distinct_primes"):
+                 "two_distinct_primes", "exists_factors",
+                 "prime_two", "prime_three"):
         decl = env.get(name)
         assert isinstance(decl, TheoremDecl)
         # re-check the stored proof term against the stored statement
@@ -107,3 +110,30 @@ def test_prime_definition_shape(primes_env):
                           _eq(nvar("d"), p))))),
         [])
     assert conv.is_def_eq(prime_p, expected)
+
+
+def _num(n):
+    term = Const("Nat.zero")
+    for _ in range(n):
+        term = App(Const("Nat.succ"), term)
+    return term
+
+
+def test_concrete_factorisation_of_twelve(primes_env):
+    """The Factors witness is usable: 12 = 2 * 2 * 3, kernel-checked."""
+    env, _ = primes_env
+    tc = TypeChecker(env)
+    factors = lambda x: App(Const("Factors"), x)  # noqa: E731
+    fmul = lambda p, m, hp, hf: app_n(  # noqa: E731
+        Const("Factors.mul"), [p, m, hp, hf])
+    # 12 = 2 * (2 * 3)
+    three = fmul(_num(3), _num(1), Const("prime_three"),
+                 Const("Factors.one"))
+    six = fmul(_num(2), _num(3), Const("prime_two"), three)
+    twelve = fmul(_num(2), _num(6), Const("prime_two"), six)
+    tc.check(twelve, factors(_num(12)))
+    # and the same proof really is a product of primes, hence non-zero
+    tc.check(app_n(Const("factors_ne_zero"), [_num(12), twelve]),
+             App(Const("Not"),
+                 App(App(App(Const("Eq", (level_one(),)), Const("Nat")),
+                     _num(12)), Const("Nat.zero"))))

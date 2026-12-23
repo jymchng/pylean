@@ -15,12 +15,16 @@ trust:
 * each member gets a recursor that computes on its constructors, asserted by
   definitional equality rather than by "it reduced".
 
-The *mutual* elimination principle is generated for a block without parameters
-or indices: ``Even.rec`` carries a motive for both members, an induction
-hypothesis for an ``Odd`` field (typed by the ``Odd`` motive), and a case for
-every constructor of the block. ``to_nat`` by mutual recursion over the pair
-then reduces ``Even.succ (Odd.succ Even.zero)`` to ``2``, which the tests below
-assert by definitional equality.
+The *mutual* elimination principle is generated for a block whose members
+share one parameter telescope and have no indices: ``Even.rec`` carries a
+motive for both members, an induction hypothesis for an ``Odd`` field (typed
+by the ``Odd`` motive), and a case for every constructor of the block.
+``to_nat`` by mutual recursion over the pair then reduces
+``Even.succ (Odd.succ Even.zero)`` to ``2``, and the parameterised ``Box``/
+``Box2`` pair does the same with ``A`` abstracted once - both asserted by
+definitional equality. An *indexed* mutual block is refused with a message
+saying why. A block that cannot get the principle is refused rather than
+declared with per-member recursors.
 """
 
 import pytest
@@ -34,6 +38,7 @@ from pylean.kernel import (
     Lam,
     PositiveOccurrenceError,
     Pi,
+    Sort,
     TypeChecker,
     Var,
     app_n,
@@ -145,6 +150,102 @@ def test_a_half_style_definition_type_checks(env):
                                              App(Const("Nat.succ"),
                                                  Const("Nat.zero"))))
     assert TypeChecker(env).infer(term) == NAT
+
+
+# ---------------------------------------------------------------------------
+# a parameterised block
+# ---------------------------------------------------------------------------
+
+
+def _box(n):
+    return App(Const("Box"), n)
+
+
+def _box2(n):
+    return App(Const("Box2"), n)
+
+
+@pytest.fixture()
+def box_env() -> Environment:
+    """`Box A` / `Box2 A`: one shared parameter, cross fields both ways."""
+    env = build_stdlib()
+    declare_mutual_inductives(env, [
+        MutualInductive("Box", [
+            ("Box.mk", Pi("A", Sort(U), Pi("a", Var(0), _box(Var(1))))),
+            ("Box.other", Pi("A", Sort(U),
+                             Pi("b", _box2(Var(0)), _box(Var(1))))),
+        ], U, params=[("A", Sort(U))]),
+        MutualInductive("Box2", [
+            ("Box2.mk2", Pi("A", Sort(U),
+                            Pi("b", _box(Var(0)), _box2(Var(1))))),
+        ], U, params=[("A", Sort(U))]),
+    ])
+    return env
+
+
+def _box_cases():
+    """Motive and cases for `to_nat` over the pair: every constructor adds 1,
+    `Box.mk` counts the payload."""
+    mb = Lam("b", _box(NAT), NAT)
+    mb2 = Lam("b", _box2(NAT), NAT)
+    case_mk = Lam("a", NAT, Var(0))
+    case_other = Lam("b", _box2(NAT),
+                     Lam("ih", NAT, App(Const("Nat.succ"), Var(0))))
+    case_mk2 = Lam("b", _box(NAT),
+                   Lam("ih", NAT, App(Const("Nat.succ"), Var(0))))
+    return mb, mb2, case_mk, case_other, case_mk2
+
+
+def test_the_parameterised_recursor_abstracts_the_shared_parameter(box_env):
+    text = box_env.get("Box.rec").type.to_string()
+    assert text.startswith("(A : Type) -> (motive_Box : (__t : (Box A)) -> Sort u)")
+    assert "(ih_b : (motive_Box2 b))" in text
+    assert "(ih_b : (motive_Box b))" in text
+
+
+def test_to_nat_over_the_parameterised_pair_reduces(box_env):
+    """`Box.other (Box2.mk2 (Box.mk 0))` counts to 2 through the cross IHs."""
+    tc = TypeChecker(box_env)
+    conv = Converter(box_env)
+    mb, mb2, case_mk, case_other, case_mk2 = _box_cases()
+    term = app_n(Const("Box.rec", (level_one(),)),
+                 [NAT, mb, mb2, case_mk, case_other, case_mk2,
+                  App(App(Const("Box.other"), NAT),
+                      App(App(Const("Box2.mk2"), NAT),
+                          App(App(Const("Box.mk"), NAT), Const("Nat.zero"))))])
+    assert tc.infer(term) == NAT
+    one = App(Const("Nat.succ"), Const("Nat.zero"))
+    two = App(Const("Nat.succ"), one)
+    assert conv.is_def_eq(term, two)
+    assert not conv.is_def_eq(term, one)
+
+    # ... and eliminating on the second member uses the same motives and cases.
+    mb, mb2, case_mk, case_other, case_mk2 = _box_cases()
+    term2 = app_n(Const("Box2.rec", (level_one(),)),
+                  [NAT, mb, mb2, case_mk, case_other, case_mk2,
+                   App(App(Const("Box2.mk2"), NAT),
+                       App(App(Const("Box.mk"), NAT), Const("Nat.zero")))])
+    assert conv.is_def_eq(term2, one)
+
+
+def test_an_indexed_mutual_block_is_refused():
+    """Indices are not remapped across members, so the block is refused by name
+    rather than declared without the mutual principle."""
+    env = build_stdlib()
+    before = set(env.decl_names())
+    with pytest.raises(KernelError) as exc:
+        declare_mutual_inductors_indexed(env)
+    assert "mutual elimination principle" in exc.value.message
+    assert set(env.decl_names()) == before
+
+
+def declare_mutual_inductors_indexed(env):
+    return declare_mutual_inductives(env, [
+        MutualInductive("IdxA", [("IdxA.mk", Const("IdxA"))], U,
+                        indices=[("n", Const("Nat"))]),
+        MutualInductive("IdxB", [("IdxB.mk", Const("IdxB"))], U,
+                        indices=[("n", Const("Nat"))]),
+    ])
 
 
 # ---------------------------------------------------------------------------

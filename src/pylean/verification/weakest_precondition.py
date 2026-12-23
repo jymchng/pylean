@@ -178,6 +178,10 @@ class UnrolledFor:
     copies: List[List]
     entry_scopes: List[Dict[str, Sym]]
     final_scope: Dict[str, Sym]
+    # The invariant checks as (label, condition, copies before it): one per
+    # iteration plus the exit.  They are kept apart from the copies so each is
+    # an obligation of its own kind instead of a conjunct of the postcondition.
+    checks: List[Tuple[str, Sym, int]]
 
 
 @dataclass
@@ -272,7 +276,7 @@ def _wp_seq(stmts: List, Q: Sym, obligations, loop=None,
         i = 0
         while i < mark:
             label, formula = obligations[i]
-            if _is_init_label(label):
+            if _is_init_label(label) or _is_check_label(label):
                 obligations[i] = (label,
                                   simplify(_wp(stmt, formula, [], loop)))
             i = i + 1
@@ -363,6 +367,9 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
                           invariant_scope=next_scope,
                           post_scope=stmt.final_scope)
             cont = _wp_seq(stmt.copies[k], cont, obligations, inner, post)
+        for label, cond, upto in stmt.checks:
+            obligations.append(
+                (label, _check_wp(stmt, cond, upto, outer)))
         return cont
 
     if isinstance(stmt, While):
@@ -504,6 +511,37 @@ def Add_of(a, b):
     return SAdd(a, b) if isinstance(a, Sym) else a
 
 
+def _check_wp(stmt: "UnrolledFor", cond: Sym, upto: int,
+              ambient: Sym) -> Sym:
+    """The obligation of one invariant check of an unrolled loop.
+
+    ``cond`` is written in the names at the check, after ``upto`` copies (the
+    loop variable already bound to its element).  Walking the copies before
+    it substitutes those names back to the function's parameters, so the
+    discharger sees the values that really reach the check.
+
+    A ``break`` leaves the loop: a later iteration's check is never reached,
+    so its postcondition here is ``True`` and the break path drops out
+    instead of being blamed on that check.  The exit check *is* reached by a
+    break, so there the break's postcondition is the check itself, restated
+    in the names live at the break.  A ``continue`` reaches it either way,
+    and is the wp of the remaining copies, restated in the names live at the
+    jump.  A ``return`` leaves the function, so it is ``True`` - the
+    postcondition is the main obligation's.
+    """
+    at_exit = upto == len(stmt.copies)
+    cont = cond
+    for j in range(upto - 1, -1, -1):
+        next_scope = (stmt.entry_scopes[j + 1]
+                      if j + 1 < len(stmt.entry_scopes)
+                      else stmt.final_scope)
+        inner = _Loop(cont, cond if at_exit else BoolVal(True), ambient,
+                      invariant_scope=next_scope,
+                      post_scope=stmt.final_scope if at_exit else None)
+        cont = _wp_seq(stmt.copies[j], cont, [], inner, BoolVal(True))
+    return cont
+
+
 def _rename_scope(from_scope: Dict[str, Sym],
                   to_scope: Dict[str, Sym]) -> Dict[str, Sym]:
     """Substitute the names of ``from_scope`` by the ones ``to_scope`` has.
@@ -538,6 +576,16 @@ def _exit_state(scope: Optional[Dict[str, Sym]], formula: Sym,
 def _is_init_label(label: str) -> bool:
     """True for a loop-invariant initialization obligation's name."""
     return label.startswith("loop invariant initialization")
+
+
+def _is_check_label(label: str) -> bool:
+    """True for an unrolled loop's invariant-check obligation's name.
+
+    The checks are `loop invariant (iteration N)` / `loop invariant (exit)`,
+    optionally with the source line.  The prefix is what tells them apart
+    from a `While`'s `loop invariant initialization`/`preservation`.
+    """
+    return label.startswith("loop invariant (")
 
 
 def _loop_kind(kind: str, stmt: "While") -> str:
@@ -763,9 +811,12 @@ def safety_obligations(stmts: List,
                 # Every copy is walked under the same guard: a `break` can
                 # only stop the later ones, so checking them too is the safe
                 # direction (an unreachable division is reported, never
-                # missed).
+                # missed).  The invariant checks are conditions too, so their
+                # own subscripts and divisors are obligations.
                 for copy in s.copies:
                     walk(copy, guard)
+                for _label, cond, _upto in s.checks:
+                    _expr_safety(cond, guard, obligations)
             elif isinstance(s, Assert):
                 # `assert cond` evaluates cond on this path before it can
                 # fail, so its safety obligations are the condition's, in

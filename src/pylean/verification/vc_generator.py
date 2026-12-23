@@ -613,26 +613,24 @@ class _BodyTranslator:
         iteration, so a body that reassigns a name an element mentions must
         not change that element's value.
 
-        An ``# invariant:`` comment is checked with an ``Assert`` before
-        every copy and once more after the last one.  With the loop gone
-        there is no ``While`` to carry it, and the assert after the last copy
-        is the exit obligation, stated in the state the last iteration leaves.
-        The ``Assert`` rule folds each check into the main obligation under
-        the path condition the preceding copies build, and the discharger
-        proves it there: a check that fails makes the report FAILED, never
-        VERIFIED.  Without an invariant comment the unrolling is still exact
-        (it is not an over-approximation), so nothing is required.
+        An ``# invariant:`` comment becomes a check before every copy and one
+        more after the last one: the ``UnrolledFor`` wp records each as an
+        obligation of its own kind (``loop invariant (iteration N)`` /
+        ``loop invariant (exit)``), walked back to the function's parameters.
+        With the loop gone there is no ``While`` to carry it, and the exit
+        check is the exit obligation, stated in the state the last iteration
+        leaves.  A check that fails makes the report FAILED, never VERIFIED,
+        and the postcondition no longer repeats the checks as conjuncts.
+        Without an invariant comment the unrolling is still exact (it is not
+        an over-approximation), so nothing is required.
 
         ``break`` and ``continue`` written directly in the body are what the
         unrolling can model exactly: a ``break`` ends the copy and drops every
         later one, a ``continue`` drops the rest of the copy and the next one
-        starts, so the exit assert is translated in the scope the last
-        executed copy left - the break's state, not a later copy's.
-
-        An exit inside a branch is kept as the branch's own ``if`` and
-        handled by the ``UnrolledFor`` wp: the branch that exits is checked
-        against the postcondition in the state it leaves, while the other
-        branch goes on with the later copies.  The copies are then one
+        starts.  An exit inside a branch is kept as the branch's own ``if``
+        and handled by the ``UnrolledFor`` wp: the branch that exits is
+        checked against the postcondition in the state it leaves, while the
+        other branch goes on with the later copies.  The copies are then one
         ``UnrolledFor`` statement (with the scopes each starts and ends in)
         rather than a flat list, because the two exits of one branch are
         checked in different states and only the scopes say which is which.
@@ -654,6 +652,8 @@ class _BodyTranslator:
         out: List = []
         copies: List = []
         entry_scopes: List = []
+        checks: List = []
+        has_invariant = bool(self._annotations(s))
         current = dict(scope)
         branch_exit = False
         self._unrolling += 1
@@ -664,9 +664,16 @@ class _BodyTranslator:
                 inner[s.target.id] = element_var
                 entry_scopes.append(dict(inner))
                 copy: List = [Assign(element_var.name, value)]
-                for inv in self._invariant_exprs(s, inner):
-                    copy.append(Assert(inv, "loop invariant (iteration %d)"
-                                       % number))
+                if has_invariant:
+                    # The check runs after the target is bound, so it reads
+                    # the element itself; the rest of the names are the ones
+                    # the copy starts from.
+                    check_scope = dict(current)
+                    check_scope[s.target.id] = value
+                    checks.append((
+                        "loop invariant (iteration %d) (line %d)"
+                        % (number, s.lineno),
+                        self._invariant_sym(s, check_scope), number - 1))
                 leave = None
                 for stmt in s.body:
                     new_stmts, inner = self.translate_stmt(stmt, inner)
@@ -685,13 +692,18 @@ class _BodyTranslator:
                     break
         finally:
             self._unrolling -= 1
-        if branch_exit:
-            out.append(UnrolledFor(copies, entry_scopes, dict(current)))
+        if has_invariant:
+            checks.append(("loop invariant (exit) (line %d)" % s.lineno,
+                           self._invariant_sym(s, current), len(copies)))
+        if branch_exit or checks:
+            # A check needs the scopes of every copy, and a branch exit needs
+            # them per path: one statement keeps both, and the wp above turns
+            # each check into its own obligation.
+            out.append(UnrolledFor(copies, entry_scopes, dict(current),
+                                   checks))
         else:
             for copy in copies:
                 out.extend(copy)
-        for inv in self._invariant_exprs(s, current):
-            out.append(Assert(inv, "loop invariant (exit)"))
         return out, current
 
     def _branch_exit(self, stmt) -> Optional[object]:
@@ -739,17 +751,21 @@ class _BodyTranslator:
         return [_translate_expr(pyast.parse(text, mode="eval").body, scope)
                 for text in self._annotations(s)]
 
-    def _while_invariant(self, s: pyast.stmt, scope) -> Sym:
+    def _invariant_sym(self, s: pyast.stmt, scope) -> Sym:
+        """The `# invariant:` comments of ``s`` conjoined, in ``scope``."""
         exprs = self._invariant_exprs(s, scope)
-        if not exprs:
-            raise ValueError(
-                "while loops require an explicit invariant comment "
-                "'# invariant: <expr>' (the generator never assumes "
-                "loop properties)")
         result = exprs[0]
         for expr in exprs[1:]:
             result = And(result, expr)
         return result
+
+    def _while_invariant(self, s: pyast.stmt, scope) -> Sym:
+        if not self._annotations(s):
+            raise ValueError(
+                "while loops require an explicit invariant comment "
+                "'# invariant: <expr>' (the generator never assumes "
+                "loop properties)")
+        return self._invariant_sym(s, scope)
 
     def _while_variant(self, s: pyast.While, scope) -> Optional[Sym]:
         variants = self._annotations(s, prefix="variant")
@@ -942,6 +958,7 @@ OBLIGATION_KINDS = [
     "unsupported construct",
     "loop invariant initialization",
     "loop invariant preservation",
+    "loop invariant",
     "termination variant",
     "loop exit",
     "division safety",
@@ -973,7 +990,39 @@ def _kind_base(kind: str) -> str:
     colon = base.find(": ")
     if colon >= 0:
         base = base[:colon]
+    # An unrolled loop's checks are one base kind: `loop invariant (iteration
+    # 2)` and `loop invariant (exit)` differ only in which check they are.
+    if base.startswith("loop invariant ("):
+        return "loop invariant"
     return base
+
+
+# Where `loop invariant (exit)` sorts among the checks: after every iteration.
+_EXIT_AFTER_ALL = 1 << 30
+
+
+def _kind_iteration(kind: str) -> int:
+    """Which check of an unrolled loop ``kind`` is, for the report order.
+
+    ``loop invariant (iteration 2)`` is the second check and ``loop invariant
+    (exit)`` comes after every iteration.  Every other kind is 0, so it keeps
+    the order it had.
+    """
+    base = kind
+    at = base.rfind(" (line ")
+    if at >= 0 and base.endswith(")"):
+        base = base[:at]
+    prefix = "loop invariant ("
+    if not base.startswith(prefix) or not base.endswith(")"):
+        return 0
+    inner = base[len(prefix):-1]
+    if inner == "exit":
+        return _EXIT_AFTER_ALL
+    if inner.startswith("iteration "):
+        digits = inner[len("iteration "):]
+        if digits.isdigit():
+            return int(digits)
+    return 0
 
 
 def _kind_rank(kind: str) -> int:
@@ -1018,9 +1067,13 @@ def order_obligations(obligations: List[Obligation]) -> List[Obligation]:
     """
     def key(o: Obligation):
         line = _kind_line(o.kind)
+        # The checks of one unrolled loop share a line and a rank, and wp
+        # generates them in reverse; the iteration number is what puts them
+        # back in source order.
+        iteration = _kind_iteration(o.kind)
         if line < 0:
-            return (1, 0, _kind_rank(o.kind))
-        return (0, line, _kind_rank(o.kind))
+            return (1, 0, _kind_rank(o.kind), iteration)
+        return (0, line, _kind_rank(o.kind), iteration)
 
     return sorted(obligations, key=key)
 
@@ -1075,12 +1128,14 @@ def verify_program(f: Callable,
 
     body_wp, side = wp(stmts, post)
     for label, formula in side:
-        if label.startswith("loop invariant initialization"):
-            # The initialization obligation is proved in the state the loop
-            # is entered from, where the function's precondition holds: the
-            # main obligation gets it as an implication's premise, and this
-            # one has to as well or a loop whose invariant follows from
-            # `requires` would report a failure it does not have.
+        if (label.startswith("loop invariant initialization")
+                or label.startswith("loop invariant (")):
+            # The initialization obligation and an unrolled loop's checks are
+            # proved in the state their loop is entered from, where the
+            # function's precondition holds: the main obligation gets it as an
+            # implication's premise, and these have to as well or a check
+            # whose invariant follows from `requires` would report a failure
+            # it does not have.
             formula = Implies(pre, formula)
         obligations.append(Obligation(label, formula, "FAILED"))
     # The safety walk starts from the function's precondition: it is assumed

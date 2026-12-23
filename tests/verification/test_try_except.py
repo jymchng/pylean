@@ -90,6 +90,36 @@ def try_with_bound_name(a: int, b: int) -> int:
     return 0
 
 
+@contract
+@ensures(lambda result: result == 0)
+def try_with_raised_zero_division(a: int, b: int) -> int:
+    try:
+        raise ZeroDivisionError("no")
+    except ZeroDivisionError:
+        return 0
+    return 0
+
+
+@contract
+@ensures(lambda result: result == 0)
+def try_with_raised_zero_division_bad_handler(a: int, b: int) -> int:
+    try:
+        raise ZeroDivisionError("no")
+    except ZeroDivisionError:
+        return 1
+    return 0
+
+
+@contract
+@ensures(lambda result: result == 0)
+def try_with_uncaught_raise(a: int, b: int) -> int:
+    try:
+        raise ValueError("no")
+    except ZeroDivisionError:
+        return 0
+    return 0
+
+
 def _statuses(report, kind):
     return [o.status for o in report.obligations if o.kind == kind]
 
@@ -125,6 +155,35 @@ class TestGuardedHandler:
         text = report.render()
         assert "Result:  PARTIALLY VERIFIED" in text
         assert "Result:  VERIFIED" not in text
+
+    def test_a_matching_raise_runs_the_handler(self):
+        """`raise ZeroDivisionError` in a `try` with that handler is the
+        handler's path, not an exception-path obligation, and the handler
+        restores the postcondition: VERIFIED."""
+        report = verify_program(try_with_raised_zero_division)
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert report.verified is True
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_a_matching_raise_with_a_bad_handler_is_failed(self):
+        """The caught raise runs a handler that returns 1 where the
+        postcondition asks for 0: FAILED, never VERIFIED."""
+        report = verify_program(try_with_raised_zero_division_bad_handler)
+        assert report.verified is False
+        assert _statuses(report, "postcondition") == ["FAILED"]
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_a_raise_of_another_type_is_not_caught(self):
+        """The handler is ZeroDivisionError and the raise is ValueError: no
+        handler matches, so the exception path keeps its own FAILED
+        obligation."""
+        report = verify_program(try_with_uncaught_raise)
+        assert "exception path (ValueError)" in [o.kind
+                                                 for o in report.obligations]
+        exc = [o for o in report.obligations
+               if o.kind == "exception path (ValueError)"][0]
+        assert exc.status == "FAILED"
+        assert report.verified is False
 
 
 class TestRefusedShapes:

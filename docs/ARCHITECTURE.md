@@ -103,6 +103,26 @@ constructor's argument (`Nested.mk : Maybe Nested -> Nested`) both raise
 `PositiveOccurrenceError` with the kernel's message, while a direct recursive
 argument (`Tree.node : Tree -> Tree`) is accepted.
 
+A nested occurrence is rejected even when it is *positive*, and that is the
+answer for the classic nested inductive ``Tree`` with a ``List Tree`` field:
+`tests/kernel/test_nested_inductive.py` declares it and pins
+`PositiveOccurrenceError` with
+
+```
+constructor Tree.node: recursive occurrence of Tree in field 'children' is not strictly positive
+```
+
+leaving nothing of the declaration in the environment. `List Nat -> Tree` and
+a direct `Tree -> Tree` are accepted as controls, and a nested *member* of a
+mutual block (`Even.node : List Odd -> Even`) is refused the same way. The
+reason is that the kernel generates an induction hypothesis only for a direct
+occurrence of a member applied to its own parameters (indexed and mutual
+blocks included); for a nested occurrence the IH would have to map the
+recursive call through the container (a `List.map`), which the recursor
+generator does not build. Refusing is the honest answer rather than
+installing an eliminator that does not compute; supporting nesting would be a
+new recursor capability, not a bug fix.
+
 The recursor's iota rule is pinned by `tests/kernel/test_recursor_iota.py`
 for *parameterised* inductives, where the motive is a function of the
 parameter and the computation has to substitute both it and the induction

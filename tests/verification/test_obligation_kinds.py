@@ -85,14 +85,24 @@ def test_every_documented_kind_normalizes_to_itself():
 
 
 def test_every_pinned_test_exists():
-    """The `pinned by` column names a test that is still in the tree."""
+    """Every test the `pinned by` column names is still in the tree.
+
+    A cell may list several tests, comma-separated (one obligation kind can
+    be pinned by more than one): each reference is checked, so a list cannot
+    hide a deleted test behind a live one.
+    """
     for row in _table_rows():
-        target = _unquote(row[2])
-        parts = target.split("::")
-        assert len(parts) == 3, "not a file::class::test reference: %r" % target
-        path, cls, name = parts
-        source = (ROOT / path).read_text(encoding="utf-8")
-        assert "class %s" % cls in source, \
-            "%s names a class that is gone: %s" % (target, cls)
-        assert "def %s" % name in source, \
-            "%s names a test that is gone: %s" % (target, name)
+        cell = _unquote(row[2])
+        targets = [t.strip().strip("`").strip() for t in cell.split(",")]
+        assert targets and all(targets), \
+            "empty test reference in %r" % cell
+        for target in targets:
+            parts = target.split("::")
+            assert len(parts) == 3, \
+                "not a file::class::test reference: %r" % target
+            path, cls, name = parts
+            source = (ROOT / path).read_text(encoding="utf-8")
+            assert "class %s" % cls in source, \
+                "%s names a class that is gone: %s" % (target, cls)
+            assert "def %s" % name in source, \
+                "%s names a test that is gone: %s" % (target, name)

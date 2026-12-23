@@ -40,7 +40,7 @@ other branch may fall through), so that code is still analysed.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from pylean.verification import semantics as _sem
 from pylean.verification.semantics import (
@@ -132,7 +132,20 @@ class Break:
     satisfy whatever the code after the loop expects.  (The loop invariant
     also holds there, but it is already guaranteed by the path condition, so
     requiring it again would only weaken what the discharger is handed.)
+
+    ``post`` is that postcondition read in the SSA names live at this
+    ``break``, filled in by the ``While`` rule (see ``_annotate_breaks``).
+    ``None`` keeps the historical reading, the loop's postcondition over the
+    names at loop entry, which is what a hand-built statement gets.
+
+    ``scope`` is the name binding at the exit, for a ``break`` of an unrolled
+    ``for``: its wp maps the postcondition from the loop's final names to
+    these, so the path is checked in the state it really leaves.  It is None
+    for a ``while``'s break, where the invariant is the summary instead.
     """
+
+    scope: Optional[Dict[str, Sym]] = None
+    post: Optional[Sym] = None
 
 
 @dataclass
@@ -141,7 +154,71 @@ class Continue:
 
     Its wp is that loop's invariant: the rest of the body is skipped, and the
     state must satisfy the invariant the next iteration starts from.
+
+    ``scope`` is the name binding at the jump, for a ``continue`` of an
+    unrolled ``for`` (see ``Break``).
     """
+
+    scope: Optional[Dict[str, Sym]] = None
+
+
+@dataclass
+class UnrolledFor:
+    """A ``for`` over a literal, unrolled into one copy per element.
+
+    ``copies[k]`` is the translated body of the k-th copy, ``entry_scopes[k]``
+    the name binding at its start and ``final_scope`` the binding after the
+    last copy.  A ``break`` leaves the whole statement and a ``continue`` goes
+    to the next copy, but each exit is only on its own path: the scopes are
+    what lets the wp below restate a postcondition in the names live at that
+    exit, so a branch that exits and a branch that continues are both checked
+    in the state they really leave.
+    """
+
+    copies: List[List]
+    entry_scopes: List[Dict[str, Sym]]
+    final_scope: Dict[str, Sym]
+    # The invariant checks as (label, condition, copies before it): one per
+    # iteration plus the exit.  They are kept apart from the copies so each is
+    # an obligation of its own kind instead of a conjunct of the postcondition.
+    checks: List[Tuple[str, Sym, int]]
+
+
+@dataclass
+class Noop:
+    """An expression statement that changes no state (``print(...)``).
+
+    Its wp is its continuation, but its operands are still evaluated, so the
+    safety walk has to see them: ``print(a[i])`` has the same index-bounds
+    obligation as any other ``a[i]``.  Keeping the translated operands in the
+    statement is what lets the walk find them after the print itself is gone.
+    """
+
+    exprs: List[Sym] = field(default_factory=list)
+
+
+@dataclass
+class Raise:
+    """An exception exit (``raise ValueError(...)``).
+
+    It ends the path: the wp of the continuation is ``False``, because nothing
+    after it runs (``_live_prefix`` drops the rest).  ``exception`` labels the
+    obligation the rule records - the path is never silently assumed away -
+    and ``exprs`` are the arguments, which are evaluated before the raise and
+    so still belong to the safety walk.
+
+    A branch that ends in a raise is an exceptional exit, not a normal one:
+    the ``if`` rule does not ask it to establish the postcondition (the
+    function does not return normally there), while the recorded obligation
+    is what keeps it from being treated as proved.
+    """
+
+    exception: str
+    exprs: List[Sym] = field(default_factory=list)
+    # The statements of a matching handler, when this raise is caught (see
+    # the `try` translation): the raise path is then the handler's wp instead
+    # of an unproved exit.  None means nothing catches it.
+    handler: Optional[List] = None
 
 
 @dataclass
@@ -168,6 +245,11 @@ class _Loop:
     invariant: Sym
     post: Sym
     ambient: Sym
+    # The name bindings `invariant` and `post` are written in, for an unrolled
+    # `for` whose exits carry their own scope.  None for a `While`, whose
+    # invariant is the summary and whose exits need no renaming.
+    invariant_scope: Optional[Dict[str, Sym]] = None
+    post_scope: Optional[Dict[str, Sym]] = None
 
 
 def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
@@ -191,16 +273,64 @@ def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
 def _live_prefix(stmts: List) -> List:
     """The statements of one sequence that can execute.
 
-    A ``return`` leaves the function and ``assert False`` can never succeed,
-    so everything after either in the same block is unreachable.  Only one
-    written directly in the sequence counts: a return or a dead assert inside
-    an ``if`` branch does not prove the tail dead, because the other branch
-    may fall through.
+    A ``return`` leaves the function, a ``raise`` leaves it abnormally and
+    ``assert False`` can never succeed, so everything after them in the same
+    block is unreachable.  Only one written directly in the sequence counts:
+    a return, a raise or a dead assert inside an ``if`` branch does not prove
+    the tail dead, because the other branch may fall through.
     """
     for i, stmt in enumerate(stmts):
-        if isinstance(stmt, Return) or _is_dead_assert(stmt):
+        if isinstance(stmt, (Return, Raise)) or _is_dead_assert(stmt):
             return stmts[:i + 1]
     return stmts
+
+
+def _refuted(guard: Sym) -> Sym:
+    """A goal saying ``guard`` does not hold, in a shape a proof can read.
+
+    The linear discharger reasons about comparisons, not ``Not``, so the
+    negation of a comparison is written as the opposite comparison:
+    ``not (a < b)`` is ``b <= a`` and ``not (a <= b)`` is ``b < a``.  A
+    ``Not`` is unwrapped (double negation), and anything else stays
+    ``Not(guard)``.
+    """
+    if isinstance(guard, Lt):
+        return Le(guard.right, guard.left)
+    if isinstance(guard, Le):
+        return Lt(guard.right, guard.left)
+    if isinstance(guard, Not):
+        return guard.inner
+    return Not(guard)
+
+
+def _refute_exception_paths(obligations, mark: int, guard: Sym) -> None:
+    """Restate the exception obligations a raise-ending branch generated.
+
+    The branch is entered only when ``guard`` holds, so "this exception path
+    is not taken" is ``not guard``.  The Raise rule states it as ``False``
+    (always FAILED); with the branch's guard the discharger can VERIFY it when
+    the precondition refutes the guard, and it stays FAILED otherwise - the
+    raise is never silently dropped either way.
+    """
+    for i in range(mark, len(obligations)):
+        label, formula = obligations[i]
+        if label.startswith("exception path") and formula == BoolVal(False):
+            obligations[i] = (label, _refuted(guard))
+
+
+def _ends_with_raise(stmts: List) -> bool:
+    """True when every path of ``stmts`` ends in a raise.
+
+    After ``_live_prefix`` the only statement left at the end is the first
+    one that cannot fall through; a raise there means the sequence leaves the
+    function abnormally, so an ``if`` branch holding it has no normal exit to
+    establish the postcondition for.  A raise that a handler catches is not
+    such an exit: the handler is the continuation, so it stays in the normal
+    path.
+    """
+    live = _live_prefix(stmts)
+    return (bool(live) and isinstance(live[-1], Raise)
+            and live[-1].handler is None)
 
 
 def _is_dead_assert(stmt) -> bool:
@@ -231,7 +361,7 @@ def _wp_seq(stmts: List, Q: Sym, obligations, loop=None,
         i = 0
         while i < mark:
             label, formula = obligations[i]
-            if _is_init_label(label):
+            if _is_init_label(label) or _is_check_label(label):
                 obligations[i] = (label,
                                   simplify(_wp(stmt, formula, [], loop)))
             i = i + 1
@@ -275,9 +405,21 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
 
     if isinstance(stmt, If):
         # Both branches must establish Q under their respective guards:
-        # conjoining the branch obligations never drops a branch.
+        # conjoining the branch obligations never drops a branch.  A branch
+        # that ends in a raise is the exception: it leaves the function
+        # abnormally, so the normal postcondition is vacuous there.  Its
+        # raise obligation (recorded by the Raise rule) is what keeps the
+        # path from being assumed away.
+        mark = len(obligations)
         then_wp = _wp_seq(stmt.then, Q, obligations, loop, post)
+        if _ends_with_raise(stmt.then):
+            then_wp = BoolVal(True)
+            _refute_exception_paths(obligations, mark, stmt.cond)
+        mark = len(obligations)
         else_wp = _wp_seq(stmt.orelse, Q, obligations, loop, post)
+        if _ends_with_raise(stmt.orelse):
+            else_wp = BoolVal(True)
+            _refute_exception_paths(obligations, mark, negate(stmt.cond))
         return simplify(And(Implies(stmt.cond, then_wp),
                             Implies(Not(stmt.cond), else_wp)))
 
@@ -291,7 +433,41 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         if loop is None:
             obligations.append(("unsupported construct", BoolVal(False)))
             return Q
-        return loop.post if isinstance(stmt, Break) else loop.invariant
+        if isinstance(stmt, Break):
+            # An unrolled `for`'s break carries its exit scope; a While's
+            # break is annotated with its postcondition in live SSA names,
+            # and a hand-built one keeps the loop-entry reading.
+            if stmt.scope is not None:
+                return _exit_state(stmt.scope, loop.post, loop.post_scope)
+            return stmt.post if stmt.post is not None else loop.post
+        if stmt.scope is not None:
+            return _exit_state(stmt.scope, loop.invariant,
+                               loop.invariant_scope)
+        return loop.invariant
+
+    if isinstance(stmt, UnrolledFor):
+        # The unrolled loop is a sequence of copies, but a `break`/`continue`
+        # in one of them is an exit *on its path only*: the wp of copy k is
+        # taken with the copies after it as the continuation, and with the
+        # postcondition/next-copy restated in the names live where the exit
+        # happens.  `entry_scopes` and `final_scope` are exactly that
+        # restatement, one copy at a time, and the `If` rule around a branch
+        # that exits already conjoins its two paths - so the other path still
+        # runs the later copies.
+        outer = loop.ambient if loop is not None else BoolVal(True)
+        cont = Q
+        for k in range(len(stmt.copies) - 1, -1, -1):
+            entry = stmt.entry_scopes[k]
+            next_scope = (stmt.entry_scopes[k + 1]
+                          if k + 1 < len(stmt.copies) else stmt.final_scope)
+            inner = _Loop(cont, Q, outer,
+                          invariant_scope=next_scope,
+                          post_scope=stmt.final_scope)
+            cont = _wp_seq(stmt.copies[k], cont, obligations, inner, post)
+        for label, cond, upto in stmt.checks:
+            obligations.append(
+                (label, _check_wp(stmt, cond, upto, outer)))
+        return cont
 
     if isinstance(stmt, While):
         # invariant init:   I  must hold before the loop
@@ -312,7 +488,14 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         # unchanged as well: a `return` written inside the loop leaves the
         # *function*, so it is checked against the function postcondition, not
         # against the invariant it happens to satisfy.
-        body_wp = _wp_seq(stmt.body, inv, obligations, inner, post)
+        #
+        # A `break` exits here too, and its state is the one the body built at
+        # that point - not the loop-entry one.  Annotating the breaks first
+        # states each one over the SSA names live on its path, so the
+        # postcondition is not read against names a skipped assignment would
+        # have defined.
+        body = _annotate_breaks(stmt.body, Q)
+        body_wp = _wp_seq(body, inv, obligations, inner, post)
 
         # initialization: the invariant has to hold on entry.  The formula is
         # stated at the loop and `_wp_seq` pushes the preceding statements into
@@ -381,6 +564,12 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         obligations.append((_loop_kind("loop exit", stmt), exit_wp))
         return simplify(And(inv, Implies(negate(stmt.cond), tail_wp)))
 
+    if isinstance(stmt, Noop):
+        # The operands were evaluated, but nothing is bound: the state after
+        # it is the state before it.  Their safety obligations are the
+        # separate walk's (see safety_obligations), not this one's.
+        return Q
+
     if isinstance(stmt, Assert):
         # wp(assert cond, Q) = cond and (cond -> Q): the condition has to
         # hold here, and the continuation may assume it.  Keeping the
@@ -408,6 +597,21 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
             post = Q
         return _bind_wp("__result__", stmt.value, post)
 
+    if isinstance(stmt, Raise):
+        # A caught raise runs its handler: the exceptional path and the
+        # handler join exactly, and the handler's own obligations are
+        # generated here, under the guard the raise sits in.
+        if stmt.handler is not None:
+            return _wp_seq(stmt.handler, Q, obligations, loop, post)
+        # An uncaught exception exit ends the path: there is no continuation
+        # state to satisfy Q in.  The obligation states that the path is not
+        # proved - its formula is False - so a reachable raise is reported,
+        # never accepted.  The exception's name is in the label because that
+        # is what a reader has to act on.
+        obligations.append(("exception path (%s)" % stmt.exception,
+                            BoolVal(False)))
+        return BoolVal(False)
+
     if isinstance(stmt, Fail):
         # The reason is part of the obligation's name: a report that says only
         # "unsupported construct" leaves the reader with no idea which
@@ -425,9 +629,81 @@ def Add_of(a, b):
     return SAdd(a, b) if isinstance(a, Sym) else a
 
 
+def _check_wp(stmt: "UnrolledFor", cond: Sym, upto: int,
+              ambient: Sym) -> Sym:
+    """The obligation of one invariant check of an unrolled loop.
+
+    ``cond`` is written in the names at the check, after ``upto`` copies (the
+    loop variable already bound to its element).  Walking the copies before
+    it substitutes those names back to the function's parameters, so the
+    discharger sees the values that really reach the check.
+
+    A ``break`` leaves the loop: a later iteration's check is never reached,
+    so its postcondition here is ``True`` and the break path drops out
+    instead of being blamed on that check.  The exit check *is* reached by a
+    break, so there the break's postcondition is the check itself, restated
+    in the names live at the break.  A ``continue`` reaches it either way,
+    and is the wp of the remaining copies, restated in the names live at the
+    jump.  A ``return`` leaves the function, so it is ``True`` - the
+    postcondition is the main obligation's.
+    """
+    at_exit = upto == len(stmt.copies)
+    cont = cond
+    for j in range(upto - 1, -1, -1):
+        next_scope = (stmt.entry_scopes[j + 1]
+                      if j + 1 < len(stmt.entry_scopes)
+                      else stmt.final_scope)
+        inner = _Loop(cont, cond if at_exit else BoolVal(True), ambient,
+                      invariant_scope=next_scope,
+                      post_scope=stmt.final_scope if at_exit else None)
+        cont = _wp_seq(stmt.copies[j], cont, [], inner, BoolVal(True))
+    return cont
+
+
+def _rename_scope(from_scope: Dict[str, Sym],
+                  to_scope: Dict[str, Sym]) -> Dict[str, Sym]:
+    """Substitute the names of ``from_scope`` by the ones ``to_scope`` has.
+
+    Both bind the same source variables; a name missing from ``to_scope``
+    falls back to its plain spelling, the same fallback the translator uses
+    for a variable that was never assigned.
+    """
+    mapping: Dict[str, Sym] = {}
+    for name, sym in from_scope.items():
+        if isinstance(sym, Var):
+            mapping[sym.name] = to_scope.get(name, Var(name))
+    return mapping
+
+
+def _exit_state(scope: Optional[Dict[str, Sym]], formula: Sym,
+                formula_scope: Optional[Dict[str, Sym]]) -> Sym:
+    """``formula`` read in the state a ``break``/``continue`` leaves.
+
+    ``formula`` is written in ``formula_scope``'s names (the loop's final
+    names for a break, the next copy's for a continue) and ``scope`` is the
+    binding where the exit occurs: mapping one onto the other states the
+    obligation about the values that path really has, instead of about names
+    the skipped copies would have assigned.  Without either scope this is the
+    plain formula, which is what a ``While``'s exits use.
+    """
+    if scope is None or formula_scope is None:
+        return formula
+    return subst(formula, _rename_scope(formula_scope, scope))
+
+
 def _is_init_label(label: str) -> bool:
     """True for a loop-invariant initialization obligation's name."""
     return label.startswith("loop invariant initialization")
+
+
+def _is_check_label(label: str) -> bool:
+    """True for an unrolled loop's invariant-check obligation's name.
+
+    The checks are `loop invariant (iteration N)` / `loop invariant (exit)`,
+    optionally with the source line.  The prefix is what tells them apart
+    from a `While`'s `loop invariant initialization`/`preservation`.
+    """
+    return label.startswith("loop invariant (")
 
 
 def _loop_kind(kind: str, stmt: "While") -> str:
@@ -449,6 +725,88 @@ def _base_name(name: str) -> str:
         if name[i] == "!":
             return name[0:i]
     return name
+
+
+def _annotate_breaks(body: List, Q: Sym) -> List:
+    """Give every ``break`` in ``body`` its postcondition in live SSA names.
+
+    At loop entry the names a postcondition mentions are the live ones (the
+    translator leaves the scope unchanged across a loop), so the walk starts
+    from ``Q``'s own free variables and follows the body forward: an
+    assignment ``x!2 = e`` makes ``x!2`` the live name of ``x``.  A
+    ``break`` then carries ``Q`` with each base name replaced by its live
+    name, which is what lets the backward wp substitute the assignments
+    written before it.
+
+    A name assigned on only one side of an ``if`` has no single live name
+    after the join.  Such a break is annotated with ``false`` instead: the
+    path is genuinely undecided here, and ``false`` keeps the preservation
+    obligation FAILED rather than letting an unconstrained name stand in for
+    the real one.
+    """
+    cur: Dict[str, Sym] = {}
+    ambiguous = set()
+    for v in free_vars(Q):
+        base = _base_name(v)
+        if base in cur and cur[base] != Var(v):
+            ambiguous.add(base)
+        cur[base] = Var(v)
+    return _annotate_seq(body, cur, ambiguous, Q)
+
+
+def _annotate_seq(stmts: List, cur: Dict[str, Sym], ambiguous: set,
+                  Q: Sym) -> List:
+    out = []
+    local = dict(cur)
+    amb = set(ambiguous)
+    for stmt in stmts:
+        if isinstance(stmt, (Assign, AugAssign)):
+            base = _base_name(stmt.name)
+            local[base] = Var(stmt.name)
+            amb.discard(base)
+            out.append(stmt)
+        elif isinstance(stmt, If):
+            then = _annotate_seq(stmt.then, local, amb, Q)
+            orelse = _annotate_seq(stmt.orelse, local, amb, Q)
+            for s in stmt.then:
+                amb |= _assigned_bases(s)
+            for s in stmt.orelse:
+                amb |= _assigned_bases(s)
+            out.append(If(stmt.cond, then, orelse))
+        elif isinstance(stmt, Break):
+            rename = {}
+            decided = True
+            for v in free_vars(Q):
+                base = _base_name(v)
+                if base in amb:
+                    decided = False
+                    break
+                current = local.get(base)
+                if current is not None:
+                    rename[v] = current
+            out.append(Break(post=subst(Q, rename) if decided
+                             else BoolVal(False)))
+        else:
+            out.append(stmt)
+    return out
+
+
+def _assigned_bases(stmt) -> set:
+    """Base names a statement may leave assigned, for the join above.
+
+    A nested loop's assignments do not escape it (the translator keeps the
+    enclosing scope), so ``While`` contributes nothing.
+    """
+    if isinstance(stmt, (Assign, AugAssign)):
+        return {_base_name(stmt.name)}
+    if isinstance(stmt, If):
+        out = set()
+        for s in stmt.then:
+            out |= _assigned_bases(s)
+        for s in stmt.orelse:
+            out |= _assigned_bases(s)
+        return out
+    return set()
 
 
 def _after_iteration(stmt: "While", Q: Sym):
@@ -567,6 +925,22 @@ def safety_obligations(stmts: List,
                 _expr_safety(s.cond, simplify(And(guard, s.invariant)),
                              obligations)
                 walk(s.body, simplify(And(guard, And(s.invariant, s.cond))))
+            elif isinstance(s, UnrolledFor):
+                # Every copy is walked under the same guard: a `break` can
+                # only stop the later ones, so checking them too is the safe
+                # direction (an unreachable division is reported, never
+                # missed).  The invariant checks are conditions too, so their
+                # own subscripts and divisors are obligations.
+                for copy in s.copies:
+                    walk(copy, guard)
+                for _label, cond, _upto in s.checks:
+                    _expr_safety(cond, guard, obligations)
+            elif isinstance(s, Noop):
+                # The operands of a no-op are still evaluated, left to right,
+                # so their subscripts and divisors are obligations even though
+                # the statement itself changes nothing.
+                for expr in s.exprs:
+                    _expr_safety(expr, guard, obligations)
             elif isinstance(s, Assert):
                 # `assert cond` evaluates cond on this path before it can
                 # fail, so its safety obligations are the condition's, in
@@ -577,6 +951,12 @@ def safety_obligations(stmts: List,
                     # so an unreachable division or subscript is no
                     # obligation.
                     return
+            elif isinstance(s, Raise):
+                # The arguments are evaluated before the exception leaves,
+                # so they are walked; the raise then stops the path.
+                for expr in s.exprs:
+                    _expr_safety(expr, guard, obligations)
+                return
             elif isinstance(s, Return):
                 _expr_safety(s.value, guard, obligations)
                 # Unreachable tail: nothing after a return in this sequence can

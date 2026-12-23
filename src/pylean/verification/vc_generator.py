@@ -66,6 +66,9 @@ from pylean.verification.weakest_precondition import (
     Break,
     Continue,
     Fail,
+    UnrolledFor,
+    Noop,
+    Raise,
     wp,
     safety_obligations,
 )
@@ -292,6 +295,42 @@ def _mk_binop(op: str, left: Sym, right: Sym) -> Sym:
             "%": Mod}[op](left, right)
 
 
+def _translate_operand(node: pyast.expr,
+                       scope: Dict[str, Sym]) -> Optional[Sym]:
+    """Translate an evaluated operand, dropping a plain string constant.
+
+    A message like ``raise ValueError("negative")`` has no symbolic content
+    and no safety obligation, while everything else is translated normally.
+    """
+    if isinstance(node, pyast.Constant) and isinstance(node.value, str):
+        return None
+    return _translate_expr(node, scope)
+
+
+def _route_raises(stmts: List, handler: List) -> List:
+    """Make a matching raise in ``stmts`` run ``handler``.
+
+    A ``raise ZeroDivisionError`` inside ``try ... except
+    ZeroDivisionError`` is caught, so its path is the handler's, not an
+    unproved exception exit.  A raise that already has a handler (an inner
+    ``try`` caught it) is left alone, and so is a raise of another type - no
+    handler matches it.  The rewrite follows ``if`` branches; a raise inside a
+    nested loop is left alone, because the exception would leave the loop and
+    the inlined handler does not model that.
+    """
+    out = []
+    for stmt in stmts:
+        if (isinstance(stmt, Raise) and stmt.handler is None
+                and stmt.exception == "ZeroDivisionError"):
+            out.append(Raise(stmt.exception, stmt.exprs, handler))
+        elif isinstance(stmt, If):
+            out.append(If(stmt.cond, _route_raises(stmt.then, handler),
+                          _route_raises(stmt.orelse, handler)))
+        else:
+            out.append(stmt)
+    return out
+
+
 ast_name = pyast.Name
 
 
@@ -332,6 +371,12 @@ class _BodyTranslator:
         self.scopes: List[Dict[str, Sym]] = []
         self.counter = 0
         self.annotations = annotations or {}
+        # Depth of literal-`for` bodies being unrolled.  A `break`/`continue`
+        # translated inside one records the scope it occurs in, which is what
+        # the unrolling's wp uses to check that exit in the right state.  A
+        # `while`'s exits carry it too but ignore it (its invariant is the
+        # summary), and nested loops are unaffected.
+        self._unrolling = 0
 
     def fresh(self, base: str) -> Sym:
         self.counter += 1
@@ -388,9 +433,9 @@ class _BodyTranslator:
             msg = s.msg.id if isinstance(s.msg, pyast.Name) else ""
             return [Assert(cond, msg)], scope
         if isinstance(s, pyast.Break):
-            return [Break()], scope
+            return [Break(dict(scope) if self._unrolling else None)], scope
         if isinstance(s, pyast.Continue):
-            return [Continue()], scope
+            return [Continue(dict(scope) if self._unrolling else None)], scope
         if isinstance(s, pyast.While):
             cond = _translate_expr(s.test, scope)
             body = self.translate_list(s.body, scope)
@@ -400,14 +445,71 @@ class _BodyTranslator:
             return [While(cond, body, inv, variant,
                           "line %d" % s.lineno, orelse)], scope
         if isinstance(s, pyast.For):
-            return self.translate_for(s, scope), scope
+            return self.translate_for(s, scope)
         if isinstance(s, pyast.Match):
             return self.translate_match(s, scope), scope
         if isinstance(s, pyast.Try):
             return self.translate_try(s, scope), scope
+        if isinstance(s, pyast.Raise):
+            return self.translate_raise(s, scope)
         if isinstance(s, (pyast.Import, pyast.ImportFrom, pyast.Pass)):
             return [], scope
+        if isinstance(s, pyast.Expr):
+            return self.translate_expr_stmt(s, scope)
         raise ValueError("unsupported statement: " + type(s).__name__)
+
+    def translate_expr_stmt(
+            self, s: pyast.Expr,
+            scope: Dict[str, Sym]) -> Tuple[List, Dict[str, Sym]]:
+        """Translate a bare expression statement.
+
+        Only ``print(...)`` is modelled: it changes no state, so it becomes a
+        ``Noop`` carrying its translated operands.  The operands are kept
+        (rather than the statement being dropped) because they are still
+        evaluated: the safety walk reads them for index-bounds and division
+        obligations.  Anything else stays unsupported by name - a docstring
+        is an ``Expr`` too, and is not silently swallowed.
+        """
+        call = s.value
+        if not (isinstance(call, pyast.Call)
+                and isinstance(call.func, pyast.Name)
+                and call.func.id == "print"):
+            raise ValueError("unsupported statement: Expr")
+        args = [_translate_expr(a.value if isinstance(a, pyast.Starred) else a,
+                                scope)
+                for a in call.args]
+        args.extend(_translate_expr(k.value, scope) for k in call.keywords)
+        return [Noop(args)], scope
+
+    def translate_raise(self, s: pyast.Raise,
+                        scope: Dict[str, Sym]) -> Tuple[List, Dict[str, Sym]]:
+        """Translate ``raise X(...)`` into a ``Raise`` that ends the path.
+
+        ``X`` labels the exception obligation; the arguments are kept because
+        they are evaluated (and so walked for safety) before the exception
+        leaves.  A string argument is a message with no symbolic content and
+        is dropped, but any other argument is translated.  A bare ``raise``
+        and ``raise ... from ...`` have no state to model here and refuse by
+        name.
+        """
+        if s.cause is not None:
+            raise ValueError("a `raise ... from ...` is not supported")
+        if s.exc is None:
+            raise ValueError("a bare `raise` is not supported")
+        exc = s.exc
+        if isinstance(exc, pyast.Name):
+            name = exc.id
+            exprs: List[Sym] = []
+        elif isinstance(exc, pyast.Call) and isinstance(exc.func, pyast.Name):
+            name = exc.func.id
+            exprs = [e for e in (_translate_operand(a, scope)
+                                 for a in exc.args) if e is not None]
+            exprs.extend(e for e in (_translate_operand(k.value, scope)
+                                     for k in exc.keywords)
+                         if e is not None)
+        else:
+            raise ValueError("unsupported raise expression")
+        return [Raise(name, exprs)], scope
 
     def translate_try(self, s: pyast.Try, scope: Dict[str, Sym]) -> List:
         """Translate a `try`/`except ZeroDivisionError` into the `if` rule.
@@ -446,8 +548,8 @@ class _BodyTranslator:
                              "supported")
         if handler.name:
             raise ValueError("an `except` that binds a name is not supported")
-        body = self.translate_list(s.body, scope)
         caught = self.translate_list(handler.body, scope)
+        body = _route_raises(self.translate_list(s.body, scope), caught)
         conditions = []
         for _label, formula in safety_obligations(body):
             # A safety obligation is `path guard -> divisor != 0`; at the top
@@ -534,30 +636,23 @@ class _BodyTranslator:
             return sym.name
         return name
 
-    def translate_for(self, s: pyast.For, scope: Dict[str, Sym]) -> List:
-        """Translate ``for x in range(start, stop): BODY`` into a guarded loop.
+    def translate_for(self, s: pyast.For,
+                      scope: Dict[str, Sym]) -> Tuple[List, Dict[str, Sym]]:
+        """Translate a ``for`` into statements and the scope after it.
 
-        The desugaring is the one Python documents for a two-argument
-        ``range``: a counter starts at ``start`` and ``x`` is bound to it,
-        the body runs while ``counter < stop``, and the counter advances by
-        one after it.  The counter is a fresh name of its own rather than
-        ``x`` itself, because the body may reassign ``x``; ``x`` inside the
-        body reads the counter.
-
-        The ``# invariant:`` comment convention is the one a ``while``
-        uses, read off the ``for`` statement's line, and the invariant is
-        translated in the loop's own scope so it can name ``x``.  The
-        counter's increment keeps the same name instead of a fresh one:
-        it is the last statement of the body, so no later statement reads
-        the old value, and the invariant - which names that counter - is
-        preserved by ``counter + 1`` instead of being handed back to
-        itself unchanged.
+        Two iterables are modelled: ``range(..)``, which becomes a guarded
+        loop, and a tuple/list display, whose fixed length lets the loop be
+        unrolled exactly (see :meth:`translate_for_literal`).  Anything else
+        is refused by name rather than approximated.
         """
+        if isinstance(s.iter, (pyast.Tuple, pyast.List)):
+            return self.translate_for_literal(s, scope)
         call = s.iter
         if not (isinstance(call, pyast.Call)
                 and isinstance(call.func, pyast.Name)
                 and call.func.id == "range"):
-            raise ValueError("only `for .. in range(..)` loops are supported")
+            raise ValueError("only `for .. in range(..)` or a tuple/list "
+                             "literal is supported")
         if not isinstance(s.target, pyast.Name):
             raise ValueError("only a simple name as the `for` target is "
                              "supported")
@@ -572,6 +667,14 @@ class _BodyTranslator:
             raise ValueError("`range` with a step is not supported")
         else:
             raise ValueError("`range` takes one to three arguments")
+        # The counter is a fresh name of its own rather than `x` itself,
+        # because the body may reassign `x`; `x` inside the body reads the
+        # counter.  The `# invariant:` comment is translated in the loop's own
+        # scope so it can name `x`.  The increment keeps the counter's name
+        # instead of a fresh one: it is the last statement of the body, so no
+        # later statement reads the old value, and the invariant - which names
+        # the counter - is preserved by `counter + 1` rather than handed back
+        # to itself unchanged.
         counter = self.fresh("for_" + s.target.id)
         inner = dict(scope)
         inner[s.target.id] = Var(counter.name)
@@ -588,7 +691,137 @@ class _BodyTranslator:
         inv = self._while_invariant(s, inner)
         return [Assign(counter.name, start),
                 While(Lt(Var(counter.name), stop), body, inv,
-                      label="line %d" % s.lineno)]
+                      label="line %d" % s.lineno)], scope
+
+    def translate_for_literal(self, s: pyast.For,
+                              scope: Dict[str, Sym],
+                              ) -> Tuple[List, Dict[str, Sym]]:
+        """Unroll ``for x in (e1, ..., en): BODY`` into n copies of BODY.
+
+        The iterable is a tuple/list display, so its length is fixed and the
+        loop is exactly its elements in order.  Each copy binds ``x`` to a
+        fresh SSA name, so a copy reads what the previous one left and an
+        earlier binding is never overwritten; the scope threaded from copy to
+        copy is what makes consecutive iterations see each other's names.
+        The element expressions are translated once, in the scope the loop is
+        entered from: Python evaluates the whole display before the first
+        iteration, so a body that reassigns a name an element mentions must
+        not change that element's value.
+
+        An ``# invariant:`` comment becomes a check before every copy and one
+        more after the last one: the ``UnrolledFor`` wp records each as an
+        obligation of its own kind (``loop invariant (iteration N)`` /
+        ``loop invariant (exit)``), walked back to the function's parameters.
+        With the loop gone there is no ``While`` to carry it, and the exit
+        check is the exit obligation, stated in the state the last iteration
+        leaves.  A check that fails makes the report FAILED, never VERIFIED,
+        and the postcondition no longer repeats the checks as conjuncts.
+        Without an invariant comment the unrolling is still exact (it is not
+        an over-approximation), so nothing is required.
+
+        ``break`` and ``continue`` written directly in the body are what the
+        unrolling can model exactly: a ``break`` ends the copy and drops every
+        later one, a ``continue`` drops the rest of the copy and the next one
+        starts.  An exit inside a branch is kept as the branch's own ``if``
+        and handled by the ``UnrolledFor`` wp: the branch that exits is
+        checked against the postcondition in the state it leaves, while the
+        other branch goes on with the later copies.  The copies are then one
+        ``UnrolledFor`` statement (with the scopes each starts and ends in)
+        rather than a flat list, because the two exits of one branch are
+        checked in different states and only the scopes say which is which.
+        A nested real loop is left alone: its ``break``/``continue`` belong to
+        it, and the ``While`` rule handles them.
+        """
+        if not isinstance(s.target, pyast.Name):
+            raise ValueError("only a simple name as the `for` target is "
+                             "supported")
+        if s.orelse:
+            raise ValueError("an `else` on a `for` over a tuple/list literal "
+                             "is not supported")
+        elements = s.iter.elts
+        for element in elements:
+            if isinstance(element, pyast.Starred):
+                raise ValueError("a starred element in a `for` literal is "
+                                 "not supported")
+        values = [_translate_expr(element, scope) for element in elements]
+        out: List = []
+        copies: List = []
+        entry_scopes: List = []
+        checks: List = []
+        has_invariant = bool(self._annotations(s))
+        current = dict(scope)
+        branch_exit = False
+        self._unrolling += 1
+        try:
+            for number, value in enumerate(values, start=1):
+                element_var = self.fresh(s.target.id)
+                inner = dict(current)
+                inner[s.target.id] = element_var
+                entry_scopes.append(dict(inner))
+                copy: List = [Assign(element_var.name, value)]
+                if has_invariant:
+                    # The check runs after the target is bound, so it reads
+                    # the element itself; the rest of the names are the ones
+                    # the copy starts from.
+                    check_scope = dict(current)
+                    check_scope[s.target.id] = value
+                    checks.append((
+                        "loop invariant (iteration %d) (line %d)"
+                        % (number, s.lineno),
+                        self._invariant_sym(s, check_scope), number - 1))
+                leave = None
+                for stmt in s.body:
+                    new_stmts, inner = self.translate_stmt(stmt, inner)
+                    for translated in new_stmts:
+                        if self._branch_exit(translated) is not None:
+                            branch_exit = True
+                        if isinstance(translated, (Break, Continue)):
+                            leave = translated
+                            break
+                        copy.append(translated)
+                    if leave is not None:
+                        break
+                copies.append(copy)
+                current = inner
+                if isinstance(leave, Break):
+                    break
+        finally:
+            self._unrolling -= 1
+        if has_invariant:
+            checks.append(("loop invariant (exit) (line %d)" % s.lineno,
+                           self._invariant_sym(s, current), len(copies)))
+        if branch_exit or checks:
+            # A check needs the scopes of every copy, and a branch exit needs
+            # them per path: one statement keeps both, and the wp above turns
+            # each check into its own obligation.
+            out.append(UnrolledFor(copies, entry_scopes, dict(current),
+                                   checks))
+        else:
+            for copy in copies:
+                out.extend(copy)
+        return out, current
+
+    def _branch_exit(self, stmt) -> Optional[object]:
+        """A ``break``/``continue`` hidden in a branch of ``stmt``, or None.
+
+        The unrolling handles one inside a branch through the ``UnrolledFor``
+        wp; this only detects it, to decide whether the copies must stay one
+        statement.  The walk stops at ``While``: a nested real loop owns its
+        own exits, and the ``While`` rule handles them.
+        """
+        if isinstance(stmt, If):
+            return self._branch_exit_in(stmt.then) \
+                or self._branch_exit_in(stmt.orelse)
+        return None
+
+    def _branch_exit_in(self, stmts: List) -> Optional[object]:
+        for stmt in stmts:
+            if isinstance(stmt, (Break, Continue)):
+                return stmt
+            hidden = self._branch_exit(stmt)
+            if hidden is not None:
+                return hidden
+        return None
 
     def _inject_increment(self, stmts: List, counter: str) -> List:
         """Rewrite every `continue` that belongs to this loop into
@@ -607,21 +840,27 @@ class _BodyTranslator:
                 out.append(s)
         return out
 
-    def _while_invariant(self, s: pyast.stmt, scope) -> Sym:
+    def _invariant_exprs(self, s: pyast.stmt, scope) -> List[Sym]:
         # invariants are attached as comments of the form
         #   # invariant: <expr>   (possibly several)
-        invs = self._annotations(s)
-        if not invs:
+        return [_translate_expr(pyast.parse(text, mode="eval").body, scope)
+                for text in self._annotations(s)]
+
+    def _invariant_sym(self, s: pyast.stmt, scope) -> Sym:
+        """The `# invariant:` comments of ``s`` conjoined, in ``scope``."""
+        exprs = self._invariant_exprs(s, scope)
+        result = exprs[0]
+        for expr in exprs[1:]:
+            result = And(result, expr)
+        return result
+
+    def _while_invariant(self, s: pyast.stmt, scope) -> Sym:
+        if not self._annotations(s):
             raise ValueError(
                 "while loops require an explicit invariant comment "
                 "'# invariant: <expr>' (the generator never assumes "
                 "loop properties)")
-        result: Optional[Sym] = None
-        for text in invs:
-            expr = pyast.parse(text, mode="eval").body
-            sym = _translate_expr(expr, scope)
-            result = sym if result is None else And(result, sym)
-        return result
+        return self._invariant_sym(s, scope)
 
     def _while_variant(self, s: pyast.While, scope) -> Optional[Sym]:
         variants = self._annotations(s, prefix="variant")
@@ -814,6 +1053,7 @@ OBLIGATION_KINDS = [
     "unsupported construct",
     "loop invariant initialization",
     "loop invariant preservation",
+    "loop invariant",
     "termination variant",
     "loop exit",
     "division safety",
@@ -845,7 +1085,39 @@ def _kind_base(kind: str) -> str:
     colon = base.find(": ")
     if colon >= 0:
         base = base[:colon]
+    # An unrolled loop's checks are one base kind: `loop invariant (iteration
+    # 2)` and `loop invariant (exit)` differ only in which check they are.
+    if base.startswith("loop invariant ("):
+        return "loop invariant"
     return base
+
+
+# Where `loop invariant (exit)` sorts among the checks: after every iteration.
+_EXIT_AFTER_ALL = 1 << 30
+
+
+def _kind_iteration(kind: str) -> int:
+    """Which check of an unrolled loop ``kind`` is, for the report order.
+
+    ``loop invariant (iteration 2)`` is the second check and ``loop invariant
+    (exit)`` comes after every iteration.  Every other kind is 0, so it keeps
+    the order it had.
+    """
+    base = kind
+    at = base.rfind(" (line ")
+    if at >= 0 and base.endswith(")"):
+        base = base[:at]
+    prefix = "loop invariant ("
+    if not base.startswith(prefix) or not base.endswith(")"):
+        return 0
+    inner = base[len(prefix):-1]
+    if inner == "exit":
+        return _EXIT_AFTER_ALL
+    if inner.startswith("iteration "):
+        digits = inner[len("iteration "):]
+        if digits.isdigit():
+            return int(digits)
+    return 0
 
 
 def _kind_rank(kind: str) -> int:
@@ -890,9 +1162,13 @@ def order_obligations(obligations: List[Obligation]) -> List[Obligation]:
     """
     def key(o: Obligation):
         line = _kind_line(o.kind)
+        # The checks of one unrolled loop share a line and a rank, and wp
+        # generates them in reverse; the iteration number is what puts them
+        # back in source order.
+        iteration = _kind_iteration(o.kind)
         if line < 0:
-            return (1, 0, _kind_rank(o.kind))
-        return (0, line, _kind_rank(o.kind))
+            return (1, 0, _kind_rank(o.kind), iteration)
+        return (0, line, _kind_rank(o.kind), iteration)
 
     return sorted(obligations, key=key)
 
@@ -947,12 +1223,15 @@ def verify_program(f: Callable,
 
     body_wp, side = wp(stmts, post)
     for label, formula in side:
-        if label.startswith("loop invariant initialization"):
-            # The initialization obligation is proved in the state the loop
-            # is entered from, where the function's precondition holds: the
-            # main obligation gets it as an implication's premise, and this
-            # one has to as well or a loop whose invariant follows from
-            # `requires` would report a failure it does not have.
+        if (label.startswith("loop invariant initialization")
+                or label.startswith("loop invariant (")
+                or label.startswith("exception path")):
+            # The initialization obligation, an unrolled loop's checks and an
+            # exception path are proved in the state they are reached from,
+            # where the function's precondition holds: the main obligation
+            # gets it as an implication's premise, and these have to as well
+            # or a check whose invariant follows from `requires` would report
+            # a failure it does not have.
             formula = Implies(pre, formula)
         obligations.append(Obligation(label, formula, "FAILED"))
     # The safety walk starts from the function's precondition: it is assumed

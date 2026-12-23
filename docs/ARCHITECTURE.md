@@ -121,10 +121,22 @@ the benchmark is stdlib-only and lives in `scripts/bench.py`.
 Large elimination from a proposition follows the Coq/Lean singleton rule
 (`kernel/inductives.py`): a `Prop` inductive may eliminate into `Type` only
 when it has at most one constructor and that constructor has no non-proof
-fields. `tests/kernel/test_inductives.py` pins each side - two constructors
-(`Or2`) and one constructor with a data field (`Witness`) are rejected by the
-kernel with a type mismatch when a `Type` motive is applied, while a single
-constructor of proof fields (`And2`) and a `Type` inductive (`Nat`) accept one.
+fields. `tests/kernel/test_inductives.py` pins both sides by the elimination
+itself, not by the recursor's existence:
+
+- accepted: a single constructor of proof fields (`And2`) and equality style
+  (`Eq`) are each applied to a real proof with a motive in `Type` and the
+  resulting term is checked to have type `Nat`; a `Type` inductive (`Nat`) is
+  unaffected.
+- rejected: two constructors (`Or2`), one constructor with a data field
+  (`Witness`), and one whose field is a `Type` parameter (`Squash (A : Type)
+  := mk (x : A)` - the shape that would otherwise let a proof produce an `A`)
+  are all rejected by the kernel with `type mismatch` (`expected: Prop`,
+  `actual: Type`) when a `Type` motive is applied.
+
+No accepted shape was found that the Coq/Lean rule rejects: the criterion is
+the sort of every constructor field, so a field carrying data - directly, or
+through a parameter of sort `Type` - always fails it.
 
 Strict positivity is pinned in `tests/kernel/test_inductives.py`: an occurrence
 of the inductive in the domain of a function-typed constructor field

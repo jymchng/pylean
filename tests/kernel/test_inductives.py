@@ -218,6 +218,95 @@ def test_singleton_rule_rejects_one_ctor_with_a_data_field():
         TypeChecker(env).infer(app_n(Const("Witness.rec"), [motive]))
     assert str(excinfo.value) == "type mismatch"
     assert excinfo.value.kind == "type"
+    rendered = excinfo.value.render()
+    assert "expected:   Prop" in rendered
+    assert "actual:     Type" in rendered
+
+
+def test_singleton_rule_large_elimination_computes_into_type():
+    """The accepting shape *eliminates* into Type, not merely has a recursor.
+
+    `And2 True True` is a Prop with one constructor of proof fields. Its
+    recursor is applied with a motive in Type (`fun _ => Nat`) to an actual
+    proof and the resulting term is checked: a test that only asserted
+    `And2.rec` exists (or that applying the motive returns a Pi) would still
+    pass if the motive were stuck at Prop.
+    """
+    env = Environment()
+    _nat(env)
+    P = Sort(level_zero())
+    declare_inductive(env, "True", (), [], [],
+                      [("True.mk", Const("True"))], level_zero())
+    mk = Pi("A", P, Pi("B", P, Pi("a", Var(1),
+         Pi("b", Var(1), app_n(Const("And2"), [Var(3), Var(2)])))))
+    and2 = declare_inductive(env, "And2", (), [("A", P), ("B", P)], [],
+                             [("And2.mk", mk)], level_zero())
+    assert and2.is_prop and and2.large_elim
+
+    tc = TypeChecker(env)
+    T = Const("True")
+    proof = app_n(Const("And2.mk"),
+                  [T, T, Const("True.mk"), Const("True.mk")])
+    motive = Lam("t", app_n(Const("And2"), [T, T]), Const("Nat"))
+    case = Lam("a", T, Lam("b", T, Const("Nat.zero")))
+    term = app_n(Const("And2.rec", (level_one(),)),
+                 [T, T, motive, case, proof])
+    assert tc.infer(term).to_string() == "Nat"
+
+
+def test_equality_style_large_elimination_into_type():
+    """Eq eliminates into Type: the motive is a Nat-valued family over the
+    index, and the eliminated term is checked to have type Nat."""
+    env = Environment()
+    _nat(env)
+    u = level_param("u")
+    refl = Pi("A", Sort(u),
+              Pi("a", Var(0),
+                 app_n(Const("Eq", (u,)), [Var(1), Var(0), Var(0)])))
+    eq = declare_inductive(
+        env, "Eq", ("u",),
+        [("A", Sort(u)), ("a", Var(0))],
+        [("b", Var(1))],
+        [("Eq.refl", refl)],
+        level_zero())
+    assert eq.is_prop and eq.large_elim
+
+    tc = TypeChecker(env)
+    Nat = Const("Nat")
+    motive = Lam("b", Nat,
+                 Lam("h",
+                     app_n(Const("Eq", (level_one(),)),
+                           [Nat, Const("Nat.zero"), Var(0)]),
+                     Nat))
+    term = app_n(Const("Eq.rec", (level_one(), level_one())),
+                 [Nat, Const("Nat.zero"), motive, Const("Nat.zero"),
+                  Const("Nat.zero"),
+                  app_n(Const("Eq.refl", (level_one(),)),
+                        [Nat, Const("Nat.zero")])])
+    assert tc.infer(term).to_string() == "Nat"
+
+
+def test_singleton_rule_rejects_a_type_field_behind_a_parameter():
+    """`Squash (A : Type) : Prop := mk (x : A)` must not eliminate into Type.
+
+    This is the unsoundness the rule exists to stop: large elimination plus
+    proof irrelevance would let a proof of `Squash A` produce an `A` for any
+    type `A`. The field's sort is Type even though it is "only" a parameter's
+    type, so the rule rejects it.
+    """
+    env = Environment()
+    _nat(env)
+    A = Sort(level_one())
+    ctor = Pi("A", A, Pi("x", Var(0), app_n(Const("Squash"), [Var(1)])))
+    squash = declare_inductive(env, "Squash", (), [("A", A)], [],
+                              [("Squash.mk", ctor)], level_zero())
+    assert squash.is_prop and not squash.large_elim
+
+    motive = Lam("t", app_n(Const("Squash"), [Const("Nat")]), Const("Nat"))
+    with pytest.raises(KernelError) as excinfo:
+        TypeChecker(env).infer(app_n(Const("Squash.rec"), [motive]))
+    assert str(excinfo.value) == "type mismatch"
+    assert excinfo.value.kind == "type"
 
 
 def test_type_inductive_is_unaffected():

@@ -640,12 +640,13 @@ class _BodyTranslator:
                       scope: Dict[str, Sym]) -> Tuple[List, Dict[str, Sym]]:
         """Translate a ``for`` into statements and the scope after it.
 
-        Three iterables are modelled: ``range(..)``, which becomes a guarded
+        Four iterables are modelled: ``range(..)``, which becomes a guarded
         loop; a tuple/list display, whose fixed length lets the loop be
-        unrolled exactly (see :meth:`translate_for_literal`); and
+        unrolled exactly (see :meth:`translate_for_literal`);
         ``enumerate(..)`` of such a display, unrolled with both names
-        (see :meth:`translate_for_enumerate`).  Anything else is refused by
-        name rather than approximated.
+        (see :meth:`translate_for_enumerate`); and ``zip(..)`` of such
+        displays, unrolled pairwise (see :meth:`translate_for_zip`).  Anything
+        else is refused by name rather than approximated.
         """
         if isinstance(s.iter, (pyast.Tuple, pyast.List)):
             return self.translate_for_literal(s, scope)
@@ -654,6 +655,10 @@ class _BodyTranslator:
                 and isinstance(call.func, pyast.Name)
                 and call.func.id == "enumerate"):
             return self.translate_for_enumerate(s, call, scope)
+        if (isinstance(call, pyast.Call)
+                and isinstance(call.func, pyast.Name)
+                and call.func.id == "zip"):
+            return self.translate_for_zip(s, call, scope)
         if not (isinstance(call, pyast.Call)
                 and isinstance(call.func, pyast.Name)
                 and call.func.id == "range"):
@@ -750,7 +755,8 @@ class _BodyTranslator:
                 raise ValueError("a starred element in a `for` literal is "
                                  "not supported")
         values = [_translate_expr(element, scope) for element in elements]
-        return self._unroll_literal(s, scope, values, [s.target.id])
+        return self._unroll_literal(s, scope, [[v] for v in values],
+                                    [s.target.id])
 
     def translate_for_enumerate(self, s: pyast.For, call: pyast.Call,
                                 scope: Dict[str, Sym],
@@ -783,19 +789,20 @@ class _BodyTranslator:
                 raise ValueError("a starred element in a `for` literal is "
                                  "not supported")
         values = [_translate_expr(element, scope) for element in elements]
+        rows = [[IntVal(number - 1), value]
+                for number, value in enumerate(values, start=1)]
         return self._unroll_literal(
-            s, scope, values, [s.target.elts[0].id, s.target.elts[1].id])
+            s, scope, rows, [s.target.elts[0].id, s.target.elts[1].id])
 
     def _unroll_literal(self, s: pyast.For, scope: Dict[str, Sym],
-                        values: List[Sym], names: List[str],
+                        rows: List[List[Sym]], names: List[str],
                         ) -> Tuple[List, Dict[str, Sym]]:
-        """Unroll a fixed-length literal into one copy per value.
+        """Unroll a fixed-length literal into one copy per row.
 
-        ``names`` is the target: one name binds the element, two bind the
-        index and the element (``enumerate``).  The index is the iteration's
-        0-based position, a constant.
+        ``names`` is the target and every row is one iteration's values for
+        those names: one name for a plain literal, ``(index, element)`` for
+        ``enumerate`` and ``(a, b, ...)`` for ``zip``.
         """
-        indexed = len(names) == 2
         out: List = []
         copies: List = []
         entry_scopes: List = []
@@ -805,28 +812,18 @@ class _BodyTranslator:
         branch_exit = False
         self._unrolling += 1
         try:
-            for number, value in enumerate(values, start=1):
-                bindings: Dict[str, Var] = {}
-                if indexed:
-                    bindings[names[0]] = self.fresh(names[0])
-                element_var = self.fresh(names[-1])
-                bindings[names[-1]] = element_var
+            for number, row in enumerate(rows, start=1):
+                bindings = {name: self.fresh(name) for name in names}
                 inner = dict(current)
                 inner.update(bindings)
                 entry_scopes.append(dict(inner))
-                copy: List = []
-                if indexed:
-                    copy.append(Assign(bindings[names[0]].name,
-                                       IntVal(number - 1)))
-                copy.append(Assign(element_var.name, value))
+                copy: List = [Assign(bindings[name].name, value)
+                              for name, value in zip(names, row)]
                 if has_invariant:
-                    # The check runs after the targets are bound: the index is
-                    # its constant and the element is the value itself (the
-                    # fresh SSA name is only the copy's binding).
+                    # The check runs after the targets are bound: the values
+                    # themselves stand in for the fresh SSA names.
                     check_scope = dict(current)
-                    if indexed:
-                        check_scope[names[0]] = IntVal(number - 1)
-                    check_scope[names[-1]] = value
+                    check_scope.update(zip(names, row))
                     checks.append((
                         "loop invariant (iteration %d) (line %d)"
                         % (number, s.lineno),
@@ -862,6 +859,48 @@ class _BodyTranslator:
             for copy in copies:
                 out.extend(copy)
         return out, current
+
+    def translate_for_zip(self, s: pyast.For, call: pyast.Call,
+                          scope: Dict[str, Sym],
+                          ) -> Tuple[List, Dict[str, Sym]]:
+        """Unroll ``for a, b in zip((e1, ..), (f1, ..)): BODY`` pairwise.
+
+        Every argument must be a tuple/list literal, so each length is fixed.
+        Python's ``zip`` stops at the shortest iterable, and the unrolling
+        reproduces that truncation exactly (it is Python's own semantics, not
+        an over-approximation): the number of copies is the shortest length.
+        Each copy binds one fresh SSA name per target name.
+        """
+        if s.orelse:
+            raise ValueError("an `else` on a `for` over zip(..) is not "
+                             "supported")
+        if call.keywords:
+            raise ValueError("`zip` with keyword arguments is not supported")
+        if not call.args:
+            raise ValueError("`zip` needs at least one iterable")
+        for arg in call.args:
+            if not isinstance(arg, (pyast.Tuple, pyast.List)):
+                raise ValueError("only `zip(..)` over tuple/list literals is "
+                                 "supported")
+        if not (isinstance(s.target, pyast.Tuple)
+                and len(s.target.elts) == len(call.args)
+                and all(isinstance(e, pyast.Name) for e in s.target.elts)):
+            raise ValueError("only `for a, b, ... in zip(..)` with one simple "
+                             "name per iterable is supported")
+        seqs: List[List[Sym]] = []
+        for arg in call.args:
+            elements = arg.elts
+            for element in elements:
+                if isinstance(element, pyast.Starred):
+                    raise ValueError("a starred element in a `for` literal is "
+                                     "not supported")
+            seqs.append([_translate_expr(element, scope)
+                         for element in elements])
+        # Python truncates to the shortest iterable; do the same.
+        length = min(len(seq) for seq in seqs)
+        rows = [[seq[t] for seq in seqs] for t in range(length)]
+        return self._unroll_literal(s, scope, rows,
+                                    [e.id for e in s.target.elts])
 
     def _branch_exit(self, stmt) -> Optional[object]:
         """A ``break``/``continue`` hidden in a branch of ``stmt``, or None.

@@ -673,6 +673,27 @@ def for_enumerate_non_literal(xs: int) -> int:
     return 0
 
 
+def for_zip_names(a: int, b: int, c: int, d: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x, y in zip((a, b), (c, d)):
+        total += x + y
+    return total
+
+
+def for_zip_unequal(a: int, b: int, c: int) -> int:
+    total = 0
+    for x, y in zip((1, 2, 3), (a, b)):
+        total += x
+    return total
+
+
+def for_zip_non_literal(xs: int, ys: int) -> int:
+    for x, y in zip(xs, ys):
+        pass
+    return 0
+
+
 def for_literal_break(x: int) -> int:
     total = 0
     # invariant: total >= 0
@@ -789,6 +810,29 @@ def enumerate_bad_invariant() -> int:
     # invariant: total == 0
     for i, x in enumerate((1, 2)):
         total += x
+    return total
+
+
+@contract
+@requires(lambda a: a >= 0)
+@requires(lambda b: b >= 0)
+@requires(lambda c: c >= 0)
+@ensures(lambda a, b, c, result: result == a + b + c + 1)
+def sum_zipped(a: int, b: int, c: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x, y in zip((a, b), (c, 1)):
+        total += x + y
+    return total
+
+
+@contract
+@ensures(lambda result: result == 6)
+def zip_bad_invariant() -> int:
+    total = 0
+    # invariant: total == 0
+    for x, y in zip((1, 2), (1, 2)):
+        total += x + y
     return total
 
 
@@ -1533,6 +1577,35 @@ class TestTranslateBody:
         with pytest.raises(ValueError,
                            match=r"enumerate.*over a tuple/list literal"):
             translate_body(for_enumerate_non_literal, {"xs": X})
+
+    def test_for_zip_binds_pairs_with_fresh_names(self):
+        """`for x, y in zip((a, b), (c, d))` unrolls to two copies binding a
+        fresh name for each member of the pair."""
+        stmts, _ = translate_body(for_zip_names,
+                                  {"a": X, "b": X, "c": X, "d": X})
+        unrolled = [s for s in stmts if isinstance(s, UnrolledFor)]
+        assert len(unrolled) == 1
+        uf = unrolled[0]
+        assert len(uf.copies) == 2
+        assigned = [s.name for copy in uf.copies for s in copy
+                    if isinstance(s, Assign)
+                    and (s.name.startswith("x!") or s.name.startswith("y!"))]
+        assert len(assigned) == 4
+        assert len(set(assigned)) == 4
+
+    def test_for_zip_unequal_lengths_truncates_like_python(self):
+        """Python's zip stops at the shortest iterable; the unrolling does the
+        same: 3 and 2 elements give two copies."""
+        stmts, _ = translate_body(for_zip_unequal, {"a": X, "b": X, "c": X})
+        pair_assigns = [s for s in stmts if isinstance(s, Assign)
+                        and (s.name.startswith("x!")
+                             or s.name.startswith("y!"))]
+        assert len(pair_assigns) == 4          # 2 pairs
+
+    def test_for_zip_of_a_non_literal_rejected(self):
+        with pytest.raises(ValueError,
+                           match=r"zip.*over tuple/list literals"):
+            translate_body(for_zip_non_literal, {"xs": X, "ys": X})
 
     def test_docstring_statement_rejected(self):
         with pytest.raises(ValueError, match="unsupported statement: Expr"):
@@ -2527,6 +2600,28 @@ class TestVerifyProgram:
         """`total == 0` holds before the first copy, is broken by it, and the
         second iteration's check is FAILED - never VERIFIED."""
         report = verify_program(enumerate_bad_invariant)
+        assert report.verified is False
+        second = [o for o in report.obligations
+                  if o.kind.startswith("loop invariant (iteration 2)")]
+        assert len(second) == 1
+        assert second[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_for_zip_sum_verifies(self):
+        """Each pair is bound, so `total += x + y` verifies against the sum."""
+        report = verify_program(sum_zipped)
+        assert report.verified is True
+        assert [o.kind for o in report.obligations] == [
+            "loop invariant (iteration 1) (line 9)",
+            "loop invariant (iteration 2) (line 9)",
+            "loop invariant (exit) (line 9)",
+            "postcondition",
+        ]
+
+    def test_for_zip_invariant_fails_on_the_second_pair(self):
+        """`total == 0` holds before the first pair, is broken by it, and the
+        second pair's check is FAILED - never VERIFIED."""
+        report = verify_program(zip_bad_invariant)
         assert report.verified is False
         second = [o for o in report.obligations
                   if o.kind.startswith("loop invariant (iteration 2)")]

@@ -6,6 +6,10 @@ Certificates can be re-checked independently by
 :func:`check_certificate`; a certificate whose axiom list does not exactly
 match the kernel-computed footprint, or whose kernel version differs, is
 rejected (fail closed) -- cached results can never bypass verification.
+
+The serialised form carries a schema tag (:data:`CERTIFICATE_SCHEMA`) as
+well: the document is read back field by field, so an old or foreign format
+is rejected by the loader instead of being misread.
 """
 
 from __future__ import annotations
@@ -17,6 +21,12 @@ from pylean.kernel.environment import Environment, AxiomDecl
 from pylean.kernel.expressions import Expr
 from pylean.kernel.typecheck import TypeChecker, KernelError
 from pylean.version import KERNEL_VERSION
+
+# The schema of the serialised certificate document.  The verifier reads the
+# document's fields by name, so a document written by a different format is
+# rejected by name instead of being silently misread: the loader compares this
+# value before it looks at any field (pylean.cli.certificate).
+CERTIFICATE_SCHEMA = "pylean-certificate-1"
 
 
 @dataclass
@@ -34,6 +44,7 @@ class ProofCertificate:
 
     def to_dict(self) -> dict:
         return {
+            "schema": CERTIFICATE_SCHEMA,
             "name": self.name,
             "statement": self.statement.to_string(),
             "proof_term": self.proof_term.to_string(),

@@ -619,6 +619,7 @@ JSON document in the shape `ProofCertificate.to_dict()` produces
 
 ```json
 {
+  "schema": "pylean-certificate-1",
   "name": "my_refl",
   "statement": "(n : Nat) -> ({Eq 1} Nat n n)",
   "proof_term": "(fun (n : Nat) => ({Eq.refl 1} Nat n))",
@@ -628,6 +629,10 @@ JSON document in the shape `ProofCertificate.to_dict()` produces
 }
 ```
 
+`schema` identifies the document format (`CERTIFICATE_SCHEMA` in
+`pylean.kernel.certificates`) and is checked first: a missing or unknown one is
+rejected with a message naming the schema this loader reads and the one it
+found, so a document from another format is never misread.
 `name`, `statement` and `proof_term` are required; `axioms` defaults to
 `[]`, `kernel_version` to the running kernel's version, and
 `dependencies` is not needed for re-validation. The statement and proof
@@ -649,8 +654,8 @@ certificate: my_refl
   result: VERIFIED
 ```
 
-A tampered certificate -- a changed proof term, a changed axiom
-footprint, or a changed kernel version -- is rejected with exit status 1
+A tampered certificate -- a changed schema, a changed proof term, a changed
+axiom footprint, or a changed kernel version -- is rejected with exit status 1
 and the reason:
 
 ```

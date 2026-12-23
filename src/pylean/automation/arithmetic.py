@@ -12,6 +12,8 @@ kernel-checked.  Open arithmetic (goals about variables) is handled by
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from pylean.kernel import (
     Expr,
     Const,
@@ -23,6 +25,23 @@ from pylean.kernel import (
 )
 
 MAX_NUMERAL = 4096
+
+
+@dataclass
+class NormNumResult:
+    """What ``norm_num`` did with one goal.
+
+    ``closed`` is the answer, and ``goal`` is the goal it could not close,
+    rendered with the pretty printer - empty when it closed. A caller that
+    only asks "did it work" keeps ``if not result``: ``__bool__`` is
+    ``closed``, so a failed result is falsy even though the object is not.
+    """
+
+    closed: bool
+    goal: str = ""
+
+    def __bool__(self) -> bool:
+        return self.closed
 
 
 def _numeral_value(e: Expr):
@@ -54,7 +73,13 @@ def _eval_nat(e: Expr, red: Reducer):
     return _numeral_value(w)
 
 
-def norm_num_goal(state) -> bool:
+def _open(state) -> NormNumResult:
+    """The failure answer: not closed, naming the goal that stopped it."""
+    from pylean.interactive.pretty import pretty_goal
+    return NormNumResult(False, pretty_goal(state.current))
+
+
+def norm_num_goal(state) -> NormNumResult:
     """Normalise both sides of the goal and close it by reflexivity.
 
     Closed numerals are evaluated first (``2 + 3`` is ``5``), which also
@@ -63,7 +88,7 @@ def norm_num_goal(state) -> bool:
     on open terms as well (``n - 0`` is ``n``, ``succ a - 1`` is ``a``), so
     a goal like ``n - 0 = n`` is reflexive.  Only when the two sides really
     do convert is the ``rfl`` proof built - a goal that does not convert is
-    left open rather than reported as proved.
+    left open rather than reported as proved, and the result names it.
     """
     from pylean.tactics.engine import tactic_rfl, TacticError
     red = Reducer(state.env)
@@ -72,19 +97,19 @@ def norm_num_goal(state) -> bool:
     goal_w = red.whnf(state.metas.deref(g.ty))
     head, args = unfold_app(goal_w)
     if not (isinstance(head, Const) and head.name == "Eq" and len(args) == 3):
-        return False
+        return _open(state)
     _ty, lhs, rhs = args
     lv = _eval_nat(lhs, red)
     rv = _eval_nat(rhs, red)
     if lv is not None and rv is not None and lv != rv:
-        return False
+        return _open(state)
     try:
         if not tc.is_def_eq(lhs, rhs):
-            return False
+            return _open(state)
     except KernelError:
-        return False
+        return _open(state)
     try:
         tactic_rfl()
-        return True
+        return NormNumResult(True)
     except TacticError:
-        return False
+        return _open(state)

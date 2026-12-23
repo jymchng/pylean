@@ -68,7 +68,7 @@ def default_discharger(formula: Sym) -> Tuple[str, str, List[str]]:
         return ("VERIFIED", "linear identity over Nat (kernel-checked)", [])
     return ("FAILED",
             "not discharged automatically (a manual proof or a trusted "
-            "certificate is required)", [])
+            "certificate is required) for goal: " + to_string(f), [])
 
 
 # ---------------------------------------------------------------------------

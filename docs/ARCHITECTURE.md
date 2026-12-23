@@ -68,6 +68,14 @@ checker (`KernelError`, kind `meta`), so nothing unproven can slip through.
 | `kernel/recursion.py` | Rejects direct self-reference in definitions; recursion must go through a recursor. |
 | `kernel/certificates.py` | Serialisable `ProofCertificate` plus independent re-validation. |
 
+Large elimination from a proposition follows the Coq/Lean singleton rule
+(`kernel/inductives.py`): a `Prop` inductive may eliminate into `Type` only
+when it has at most one constructor and that constructor has no non-proof
+fields. `tests/kernel/test_inductives.py` pins each side - two constructors
+(`Or2`) and one constructor with a data field (`Witness`) are rejected by the
+kernel with a type mismatch when a `Type` motive is applied, while a single
+constructor of proof fields (`And2`) and a `Type` inductive (`Nat`) accept one.
+
 The environment is append-only and imports are idempotent: admitting a
 declaration that is identical to the one already stored (same class, universe
 parameters, type and value) is a no-op that returns the stored declaration and

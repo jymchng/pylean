@@ -197,6 +197,13 @@ discipline:
   what closes a goal like `x <= y -> y <= z -> x <= z`). A goal that is
   not true stays open; `tests/automation/test_simp_order.py` pins each
   closure, the negative goals, and that the order lemmas are axiom-free.
+  The set also carries the `Nat.sub` lemmas `sub_zero`, `sub_succ` and
+  `succ_sub_one` from the reconstruction. All three are `rfl` theorems and
+  `Nat.sub` reduces on its second argument, so they add no power the
+  kernel did not already have; they are registered for completeness, and
+  `tests/automation/test_simp_sub.py` records that the two goals they name
+  (`x - 0 = x`, `(x + 1) - 1 = x`) close with or without them while
+  `x - 1 = x` stays open.
 - **`tauto`** (`automation/tauto.py`) is a depth-limited intuitionistic
   propositional search built from ordinary tactics (`MAX_DEPTH = 12`).
 - **`norm_num`** (`automation/arithmetic.py`) evaluates closed `Nat`
@@ -237,7 +244,14 @@ language, not kernel terms:
 3. **Weakest precondition** (`verification/weakest_precondition.py`)
    computes `wp(stmt, Q)`. Loops require an explicit invariant; total
    correctness additionally requires a variant. Safety obligations are
-   generated for division by zero and list bounds.
+   generated for division by zero and list bounds, stated under the
+   function's `@requires`: the precondition is an entry fact the calculus
+   already assumes, so `@requires(0 <= i)` makes `a[i]` safe without
+   repeating the bound at the guard. It is only the entry fact -- the safety
+   walk keeps updating its guard as it goes (a branch condition, a loop
+   invariant, the left operand of a short-circuit `and`), and an assignment
+   rebinds the name to a fresh SSA variable, so a fact about the old value is
+   never read as a fact about the new one.
 4. **Discharge** (`verification/discharge.py`) tries, in order:
    constant evaluation, kernel-backed linear `Nat` reasoning, then
    optional external solvers.

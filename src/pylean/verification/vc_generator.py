@@ -266,6 +266,15 @@ def _translate_expr(node: pyast.expr, scope: Dict[str, Sym]) -> Sym:
         if op is None:
             raise _unsupported("a binary operator in contract", node)
         return _mk_binop(op, left, right)
+    if isinstance(node, pyast.Subscript):
+        # `xs[i]` is the semantics' list element: its safety walk is where the
+        # index-bounds obligation is generated, under the short-circuit guard
+        # of the enclosing `and`/`or`.
+        from pylean.verification.semantics import ListElem
+        if not isinstance(node.value, pyast.Name):
+            raise _unsupported("a subscript of something other than a name",
+                               node)
+        return ListElem(node.value.id, _translate_expr(node.slice, scope))
     if isinstance(node, pyast.Call):
         fn = node.func
         if isinstance(fn, ast_name := pyast.Name) and fn.id == "len":
@@ -900,7 +909,10 @@ def verify_program(f: Callable,
             # `requires` would report a failure it does not have.
             formula = Implies(pre, formula)
         obligations.append(Obligation(label, formula, "FAILED"))
-    for label, formula in safety_obligations(stmts):
+    # The safety walk starts from the function's precondition: it is assumed
+    # at entry everywhere else in the calculus, so an index or divisor the
+    # precondition constrains is not reported as unsafe.
+    for label, formula in safety_obligations(stmts, pre):
         obligations.append(Obligation(label, formula, "FAILED"))
     main = simplify(Implies(pre, body_wp))
     obligations.append(Obligation("postcondition", main, "FAILED"))

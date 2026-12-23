@@ -62,6 +62,7 @@ from pylean.verification.semantics import (
     subst,
     simplify,
     to_string,
+    negate,
 )
 
 Add = _sem.Add
@@ -348,10 +349,14 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         # directly through the preservation obligation above - that is the
         # whole difference between the two exits, and it is what makes a
         # `break` skip the tail.
+        #
+        # The guard is a short-circuit expression, so leaving the loop is
+        # `not (a and b)`, pushed to `not a or not b` by `negate`: the second
+        # operand was never evaluated when the first failed.
         tail_wp = Q
         if stmt.orelse:
             tail_wp = _wp_seq(stmt.orelse, Q, obligations, loop, post)
-        exit_wp = simplify(Implies(And(ambient, Not(stmt.cond)), tail_wp))
+        exit_wp = simplify(Implies(And(ambient, negate(stmt.cond)), tail_wp))
         # The exit after an iteration reads the final SSA names instead: the
         # guard failed *after* the body ran, so `result` is the value the last
         # iteration gave it.  The zero-iteration exit stays checked by the
@@ -361,7 +366,7 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         if after_exit is not None:
             exit_wp = simplify(after_exit)
         obligations.append((_loop_kind("loop exit", stmt), exit_wp))
-        return simplify(And(inv, Implies(Not(stmt.cond), tail_wp)))
+        return simplify(And(inv, Implies(negate(stmt.cond), tail_wp)))
 
     if isinstance(stmt, Assert):
         # wp(assert cond, Q) = cond and (cond -> Q): the condition has to
@@ -497,8 +502,18 @@ def _variant_after(body: List, variant: Sym):
     return subst(variant, rename), facts
 
 
-def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
-    """Collect division-by-zero and index-bounds obligations."""
+def safety_obligations(stmts: List,
+                       assumed: Optional[Sym] = None) -> List[Tuple[str, Sym]]:
+    """Collect division-by-zero and index-bounds obligations.
+
+    ``assumed`` is the function's precondition: an entry fact the calculus
+    already assumes everywhere else, so a `@requires(0 <= i)` makes `a[i]`
+    safe without repeating the bound at the guard. It is only the *entry*
+    guard - the walk still updates it as it goes (a branch condition, a
+    loop invariant, the left operand of `and`), and an assignment rebinds the
+    name to a fresh SSA variable, so a fact about the old value can never be
+    read as a fact about the new one.
+    """
     obligations: List[Tuple[str, Sym]] = []
 
     def walk(stmts, guard: Sym):
@@ -514,19 +529,34 @@ def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
                                              Not(Eq(s.value, IntVal(0)))))))
                 _expr_safety(s.value, guard, obligations)
             elif isinstance(s, If):
+                # The condition is evaluated before either branch, and its
+                # own index-bounds obligations follow the short-circuit order
+                # (`_expr_safety` adds the earlier operand as the guard of
+                # the later one), exactly as a loop guard's do.
+                _expr_safety(s.cond, guard, obligations)
                 walk(s.then, simplify(And(guard, s.cond)))
                 walk(s.orelse, simplify(And(guard, Not(s.cond))))
             elif isinstance(s, While):
+                # The guard itself can be partial (`i < len(a) and a[i] == 0`),
+                # and Python evaluates it left to right: `_expr_safety` adds
+                # the earlier operand as the guard of the later one. The
+                # invariant holds at every evaluation of it (it is
+                # established before the loop and preserved by the body).
+                _expr_safety(s.cond, simplify(And(guard, s.invariant)),
+                             obligations)
                 walk(s.body, simplify(And(guard, And(s.invariant, s.cond))))
             elif isinstance(s, Assert):
-                pass
+                # `assert cond` evaluates cond on this path before it can
+                # fail, so its safety obligations are the condition's, in
+                # evaluation order.
+                _expr_safety(s.cond, guard, obligations)
             elif isinstance(s, Return):
                 _expr_safety(s.value, guard, obligations)
                 # Unreachable tail: nothing after a return in this sequence can
                 # execute, so it gets no obligation either.
                 return
 
-    walk(stmts, BoolVal(True))
+    walk(stmts, assumed if assumed is not None else BoolVal(True))
     return obligations
 
 
@@ -550,7 +580,16 @@ def _expr_safety(e: Sym, guard: Sym, obligations) -> None:
                              And(Le(IntVal(0), e.index),
                                  Lt(e.index, ListLen(e.name)))))))
         _expr_safety(e.index, guard, obligations)
-    elif isinstance(e, (Add, Sub, Mul, Eq, Lt, Le, And, Or)):
+    elif isinstance(e, And):
+        # Python's `and` is short-circuit: the right operand is evaluated
+        # only when the left one is true.
+        _expr_safety(e.left, guard, obligations)
+        _expr_safety(e.right, simplify(And(guard, e.left)), obligations)
+    elif isinstance(e, Or):
+        # ... and `or` only when the left one is false.
+        _expr_safety(e.left, guard, obligations)
+        _expr_safety(e.right, simplify(And(guard, Not(e.left))), obligations)
+    elif isinstance(e, (Add, Sub, Mul, Eq, Lt, Le)):
         _expr_safety(e.left, guard, obligations)
         _expr_safety(e.right, guard, obligations)
     elif isinstance(e, (Neg, Not)):

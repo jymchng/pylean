@@ -15,7 +15,7 @@ Commands::
     pylean verify-program file.py [--json]
                                  verify contract-annotated functions
     pylean report file.py         verification report (JSON with --json)
-    pylean certificate-verify file.json [--json]
+    pylean certificate-verify file.json [--statement NAME] [--json]
                                  re-validate a serialised proof certificate
     pylean version                print the version
 """
@@ -113,6 +113,37 @@ def _rejected_theorems(decls: List[str]) -> List[dict]:
 
 def _emit_json(payload: dict) -> None:
     print(json.dumps(payload, indent=2))
+
+
+def _kind_and_line(kind: str):
+    """Split an obligation kind into its base and its loop line.
+
+    ``vc_generator`` attributes a loop's obligations as
+    ``"loop invariant preservation (line 7)"``.  The JSON carries the two
+    pieces as data (``kind`` and ``loop_line``) so a tool does not have to
+    parse the label; the human report keeps the joined spelling.
+    """
+    marker = " (line "
+    at = kind.rfind(marker)
+    if at < 0 or not kind.endswith(")"):
+        return kind, None
+    digits = kind[at + len(marker):-1]
+    if not digits.isdigit():
+        return kind, None
+    return kind[:at], int(digits)
+
+
+def _obligation_payload(o) -> dict:
+    """One obligation in the --json report, with its attribution as data."""
+    kind, loop_line = _kind_and_line(o.kind)
+    return {
+        "kind": kind,
+        "loop_line": loop_line,
+        "status": o.status,
+        "backend": o.backend,
+        "reason": o.reason,
+        "formula": str(o.formula),
+    }
 
 
 def _expand_paths(paths: List[str]) -> List[str]:
@@ -723,10 +754,7 @@ def _verify_file(path: str, as_json: bool, show_path: bool = False) -> int:
                 "function": r.function,
                 "verified": r.verified,
                 "obligations": [
-                    {"kind": o.kind, "status": o.status,
-                     "backend": o.backend, "reason": o.reason,
-                     "formula": str(o.formula)}
-                    for o in r.obligations],
+                    _obligation_payload(o) for o in r.obligations],
             })
         print(json.dumps(payload, indent=2))
     return 0 if ok else 1
@@ -779,10 +807,14 @@ def cmd_certificate_verify(args) -> int:
     the kernel), then handed to ``check_certificate`` against a fresh
     standard library.  Any rejection is exit 1: a certificate is either
     independently verified or it is not.
+
+    With ``--emit NAME`` the command does the opposite: it builds the
+    certificate of the standard library's declaration ``NAME`` and prints it
+    in the same schema, so the verifier can be run on it unchanged.
     """
     from pylean.api import reset_environment
     from pylean.cli.certificate import CertificateError, load_certificate
-    from pylean.kernel.certificates import check_certificate
+    from pylean.kernel.certificates import check_certificate, make_certificate
 
     as_json = getattr(args, "json", False)
     path = args.file
@@ -802,6 +834,26 @@ def cmd_certificate_verify(args) -> int:
             print("CERTIFICATE ERROR: " + message, file=sys.stderr)
         return 1
 
+    emit = getattr(args, "emit", None)
+    if emit:
+        # The producing half: the document a certificate is, written by the
+        # same schema the reader below consumes, so `--emit X > c.json` can be
+        # fed back unchanged.  `--json` is ignored here - the document is JSON.
+        env = reset_environment()
+        decl = env.find(emit)
+        if decl is None:
+            return fail("unknown declaration: " + emit)
+        value = getattr(decl, "value", None)
+        if value is None:
+            return fail("declaration %s has no proof term to certify" % emit)
+        try:
+            cert = make_certificate(env, emit, decl.type, value)
+        except KernelError as e:
+            return fail("the kernel rejected %s's declaration: %s"
+                        % (emit, e.message))
+        print(json.dumps(cert.to_dict(), indent=2))
+        return 0
+
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
@@ -812,7 +864,27 @@ def cmd_certificate_verify(args) -> int:
     except CertificateError as e:
         return fail(str(e))
 
-    report = check_certificate(reset_environment(), cert)
+    env = reset_environment()
+    if args.statement:
+        # The certificate says what it proves, but nothing said it is the
+        # theorem the caller asked for: a valid certificate for a *different*
+        # statement passes check_certificate. `--statement NAME` compares the
+        # recorded statement with the declaration of that name before the
+        # kernel re-checks anything, using definitional equality because the
+        # statement was rebuilt from text (binder names and unfolding may
+        # differ while the proposition does not).
+        from pylean.kernel import Converter
+        decl = env.find(args.statement)
+        if decl is None:
+            return fail("unknown declaration: " + args.statement,
+                        cert.name, cert.axioms, cert.kernel_version)
+        if not Converter(env).is_def_eq(cert.statement, decl.type):
+            return fail(
+                "statement mismatch: the certificate proves %s, but %s is "
+                "declared as %s" % (cert.statement.to_string(),
+                                    args.statement, decl.type.to_string()),
+                cert.name, cert.axioms, cert.kernel_version)
+    report = check_certificate(env, cert)
     payload = {
         "file": path,
         "ok": report.ok,
@@ -913,10 +985,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_version)
 
     p = sub.add_parser("certificate-verify",
-                       help="re-validate a serialised proof certificate")
-    p.add_argument("file")
+                       help="re-validate a serialised proof certificate, "
+                            "or write one")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("file", nargs="?",
+                        help="the certificate document to re-validate")
+    source.add_argument("--emit", metavar="NAME",
+                        help="write the certificate of NAME as JSON instead "
+                             "of reading one")
     p.add_argument("--json", action="store_true",
-                   help="print the result as one JSON object")
+                   help="print the result as one JSON object (ignored by "
+                        "--emit, whose document is already JSON)")
+    p.add_argument("--statement", metavar="NAME",
+                   help="require the certificate's statement to be the "
+                        "declaration of NAME in the standard library")
     p.set_defaults(fn=cmd_certificate_verify)
     return parser
 

@@ -1,0 +1,15 @@
+Verification Report
+===================
+
+Function: bad_loop
+
+Obligations:
+  [VERIFIED] loop invariant initialization (line 3): ((0 <= n) -> True)
+         linear identity over Nat (kernel-checked)
+  [FAILED] loop invariant preservation (line 3): (((0 <= i!1) and (i!1 < n)) -> (0 <= i!1))
+         not discharged automatically (a manual proof or a trusted certificate is required)
+         line 3: while i < n {
+  [VERIFIED] postcondition: ((0 <= n) -> ((i!1 == 0) -> (i!1 == 0)))
+         linear identity over Nat (kernel-checked)
+
+Result:  PARTIALLY VERIFIED (some obligations are only solver-checked and are NOT theorems)

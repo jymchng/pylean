@@ -1,0 +1,10 @@
+Verification Report
+===================
+
+Function: count
+
+Obligations:
+  [UNVERIFIED (solver: z3)] loop exit (line 7): (((0 <= i!1) and (n < i!1)) -> (i!1 == n))
+  [UNVERIFIED (solver: sympy)] postcondition: ((0 <= n) -> (0 <= n))
+
+Result:  PARTIALLY VERIFIED (some obligations are only solver-checked and are NOT theorems)

@@ -241,6 +241,13 @@ language, not kernel terms:
 2. **Symbolic semantics** (`verification/semantics.py`) models unbounded
    integers, mutable variables, floor division and modulo with Python's
    sign convention, and explicit error conditions.
+   The forms are exercised together by `tests/verification/golden_program.py`:
+   `golden` composes every statement form the front end models (if/else,
+   while +else, for range, break/continue, match, try/except, assert,
+   augmented assignment) with a true contract and verifies completely, and
+   `tests/verification/test_golden_program.py` keeps it in step with the
+   front end's supported set while a companion program names the obligations
+   that fail when one line changes.
 3. **Weakest precondition** (`verification/weakest_precondition.py`)
    computes `wp(stmt, Q)`. Loops require an explicit invariant; total
    correctness additionally requires a variant. Safety obligations are

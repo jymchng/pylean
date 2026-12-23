@@ -9,6 +9,7 @@ import pytest
 
 from pylean.kernel import (
     Const,
+    DefDecl,
     Converter,
     DeclarationKind,
     Environment,
@@ -20,6 +21,7 @@ from pylean.logic.named import (
     napp, nconst, nimp, nlam, npi, nvar, to_de_brujin,
 )
 from pylean.stdlib.base import declare_base
+from pylean.stdlib.lists import declare_lists
 from pylean.stdlib.nat import declare_nat
 from pylean.stdlib.primes import declare_primes
 
@@ -57,6 +59,7 @@ def primes_env():
     env = Environment()
     declare_base(env)
     declare_nat(env)
+    declare_lists(env)
     before = set(env.decl_names())
     declare_primes(env)
     added = sorted(set(env.decl_names()) - before)
@@ -122,3 +125,17 @@ def test_euclid_lemma_statement_shape(primes_env):
                       _or(dvd(nvar("p"), nvar("a")),
                           dvd(nvar("p"), nvar("b")))))))), [])
     assert Converter(env).is_def_eq(decl.type, expected)
+
+
+def test_factor_list_witness_is_usable(primes_env):
+    """`factors_twelve` is a Type-valued witness and evaluates to [2, 2, 3]."""
+    env, _ = primes_env
+    tc = TypeChecker(env)
+    witness = env.get("factors_twelve")
+    assert isinstance(witness, DefDecl)
+    # it is an inhabitant of the Type `PrimeFactorList 12`
+    tc.check(witness.value, witness.type)
+    # and the kernel evaluates it to the concrete list [2, 2, 3]
+    evaluated = env.get("factors_twelve_list")
+    assert isinstance(evaluated, TheoremDecl)
+    tc.check(evaluated.value, evaluated.type)

@@ -47,6 +47,9 @@ development needs on top of that:
 - **Primality**: `prime_gt_one`, `prime_dvd_cases`, `prime_ne_zero`,
   `prime_ne_one`.
 - **Factorial**: `fact_pos`, `fact_gt_one`.
+- **Lists of factors**: `product`, `all_prime`, `mul_right_cancel`,
+  `Subtype` (Type-valued Sigma), `Subtype.witness`, `PrimeFactorList`,
+  `exists_factors_list`, `factors_twelve`, `factors_twelve_list`.
 - **Subtraction and cancellation** (added for Euclid's lemma):
   `sub_eq_of_add` (`a = b + c` gives `sub a b = c`), `mul_le_mono`,
   `add_le_cancel_left`, `mul_le_cancel_left`, `dvd_sub`
@@ -198,6 +201,74 @@ stated. The remaining ingredients would be:
 - A prime-exponent function `v_p(n)` and the statement
   `n = product of p ^ v_p(n)` would be an alternative, more computable
   formulation.
+
+## Lists of prime factors
+
+```text
+product  : List Nat -> Nat          -- product [] = 1, product (x :: xs) = x * product xs
+all_prime : List Nat -> Prop       -- every element is prime
+
+exists_factors_list :
+  forall n, 1 < n -> Exists l, product l = n /\ all_prime l
+
+Subtype A P : Sort u               -- Type-valued Sigma (A : Sort u) (P : A -> Prop)
+PrimeFactorList n := Subtype (List Nat)
+                        (fun l => product l = n /\ all_prime l)
+
+factors_twelve      : PrimeFactorList 12
+factors_twelve_list : Subtype.witness factors_twelve = [2, 2, 3]
+```
+
+### The representation
+
+`PrimeFactorList n` is a **Type-valued Sigma**: it carries an actual
+`List Nat` together with a proof that its `product` is `n` and that every
+entry is prime. `factors_twelve` is the concrete inhabitant with list
+`[2, 2, 3]`, and `factors_twelve_list` is proved by `rfl`: the kernel
+evaluates the witness to `[2, 2, 3]`, so the list is really computed, not
+just asserted. `factors_twelve` is a definition (not a theorem) exactly
+so that this evaluation can reduce it.
+
+`exists_factors_list` is the general existence statement, proved by
+`strong_ind` on `n`: a prime divisor `p` of `n` gives `n = p * k` with
+`k < n`; if `k = 1` the list is `[p]`, otherwise the induction hypothesis
+gives a list for `k` and consing `p` gives one for `n`. It is stated in
+`Prop` because that is what `strong_ind` produces.
+
+### Finding: the missing kernel capability
+
+A total *function* `Nat -> List Nat` (or `Nat -> Option (List Nat)`)
+computing the factorisation cannot be defined directly with the kernel's
+recursion principles:
+
+- the only recursion is the **structural recursor** of an inductive type
+  (`Nat.rec` recurses on the immediate predecessor), and
+  `pylean.kernel.recursion` rejects any definition that refers to itself;
+- there is **no course-of-values / well-founded recursor** for `Nat`
+  into an arbitrary `Sort`, which is what `factor n` needs: its recursive
+  call is at a proper divisor `k` of `n`, which is smaller but not the
+  predecessor;
+- `strong_ind` is derived from `Nat.rec` but lives in `Prop`, so it
+  cannot produce the `List Nat` data.
+
+A fuel-parameterised encoding (`factor_upto fuel m`, recursing on `fuel`)
+is expressible in principle with `Nat.rec` plus `Bool`-valued decision
+procedures (`le_bool`, `dvd_bool`) and their correctness proofs, but that
+is a large separate development and is not completed here. What is
+delivered instead is the strongest statement the kernel accepts today:
+the computable `product`/`all_prime` predicates, the Prop-level existence
+theorem over them, and a Type-valued witness evaluated on `12`.
+
+### What uniqueness would still need
+
+- The computable factorisation function above (or the missing recursor).
+- A normal form for the witness: the current `factors_twelve` is a fixed
+  list, but a general proof would need the function to be deterministic
+  and to emit primes in a canonical order.
+- **Euclid's lemma** (`p | a * b` gives `p | a` or `p | b`, already
+  proved) to match primes across two factorisations.
+- Permutation/multiset reasoning on lists to state that two factorisations
+  of the same `n` are equal up to reordering.
 
 ## Axiom footprint
 

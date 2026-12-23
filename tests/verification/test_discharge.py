@@ -5,6 +5,8 @@ honesty, details and axioms) and the ``_is_trivially_valid`` edge cases
 that drive it.
 """
 
+from pathlib import Path
+
 import pytest
 
 from pylean import solvers
@@ -331,3 +333,95 @@ class TestKernelReconstruction:
         status, _, _ = solver_discharger(Eq(IntVal(1), IntVal(2)))
         assert status != "VERIFIED"
         assert status == "UNVERIFIED (solver: stub)"
+
+
+# ---------------------------------------------------------------------------
+# the linear steps, one by one
+# ---------------------------------------------------------------------------
+
+ONE, TWO = IntVal(1), IntVal(2)
+Z, W = Var("z"), Var("w")
+
+# One closing and one one-short case per step named in
+# pylean.verification.discharge.LINEAR_STEPS.  The one-short case is the same
+# shape with the slack removed: a checker that forgot the slack (or assumed
+# the goal it was proving) would report it as proved, which is exactly the
+# unsoundness the list exists to prevent.
+LINEAR_STEP_CASES = [
+    # -- facts read from the premise --
+    ("fact-and", And(Le(X, Y), Le(Y, Z)), Le(X, Z), True),
+    ("fact-and", And(Le(X, Y), Le(Y, Z)), Le(Z, X), False),
+    ("fact-le", Le(X, Y), Le(IntVal(0), Sub(Y, X)), True),
+    ("fact-le", Le(X, Y), Lt(X, Y), False),
+    ("fact-lt", Lt(X, Y), Le(Add(X, ONE), Y), True),
+    ("fact-lt", Lt(X, Y), Le(Add(X, TWO), Y), False),
+    ("fact-eq", Eq(X, Y), Le(X, Y), True),
+    ("fact-eq", Eq(X, Y), Lt(X, Y), False),
+    ("fact-not-le", Not(Le(X, Y)), Lt(Y, X), True),
+    ("fact-not-le", Not(Le(X, Y)), Lt(X, Y), False),
+    ("fact-not-lt", Not(Lt(X, Y)), Le(Y, X), True),
+    ("fact-not-lt", Not(Lt(X, Y)), Lt(Y, X), False),
+    # -- combining them --
+    ("goal-constant", BoolVal(True), Le(IntVal(0), IntVal(3)), True),
+    ("goal-constant", BoolVal(True), Le(TWO, ONE), False),
+    ("goal-one-fact", Le(X, Y), Le(X, Y), True),
+    ("goal-one-fact", Le(X, Y), Le(Y, X), False),
+    ("goal-two-facts", And(Le(X, Y), Le(Y, Z)), Le(X, Z), True),
+    ("goal-two-facts", And(Le(X, Y), Le(Y, Z)), Le(Add(X, ONE), Z), False),
+    ("goal-three-facts", And(And(Le(X, Y), Le(Y, Z)), Le(Z, W)),
+     Le(X, W), True),
+    ("goal-three-facts", And(And(Le(X, Y), Le(Y, Z)), Le(Z, W)),
+     Le(W, X), False),
+    # -- goal shapes --
+    ("goal-in-premise", X, X, True),
+    ("goal-in-premise", X, Y, False),
+    ("goal-eq", And(Le(X, Y), Le(Y, X)), Eq(X, Y), True),
+    ("goal-eq", Le(X, Y), Eq(X, Y), False),
+    ("goal-eq", BoolVal(True), Eq(Add(X, IntVal(0)), X), True),
+    ("goal-le", Le(X, Y), Le(X, Y), True),
+    ("goal-le", Le(X, Y), Le(Y, X), False),
+    ("goal-lt", Lt(Add(X, ONE), Y), Lt(X, Y), True),
+    ("goal-lt", Le(X, Y), Lt(X, Y), False),
+    ("goal-and", BoolVal(True), And(Le(IntVal(0), ONE), Le(ONE, TWO)), True),
+    ("goal-and", BoolVal(True), And(Le(IntVal(0), ONE), Le(TWO, ONE)), False),
+    ("goal-implies", BoolVal(True), Implies(Le(X, Y), Le(X, Y)), True),
+    ("goal-implies", BoolVal(True), Implies(Le(X, Y), Le(Y, X)), False),
+    ("goal-true", BoolVal(True), BoolVal(True), True),
+    ("goal-true", BoolVal(True), BoolVal(False), False),
+]
+
+
+class TestLinearSteps:
+    """The linear steps as one set: each named, each with both directions."""
+
+    @pytest.mark.parametrize(
+        "step,premise,goal,closes", LINEAR_STEP_CASES,
+        ids=["%s-%d" % (c[0], i) for i, c in enumerate(LINEAR_STEP_CASES)])
+    def test_a_step_closes_exactly_what_it_should(self, step, premise, goal,
+                                                  closes):
+        status = default_discharger(Implies(premise, goal))[0]
+        assert status == ("VERIFIED" if closes else "FAILED"), (
+            step, premise, goal)
+
+    def test_no_false_goal_is_proved(self):
+        """Every one-short case is FAILED: the slack is never assumed."""
+        proved = [(step, goal)
+                  for step, premise, goal, closes in LINEAR_STEP_CASES
+                  if not closes
+                  and default_discharger(Implies(premise, goal))[0]
+                  != "FAILED"]
+        assert proved == []
+
+    def test_every_named_step_has_a_case(self):
+        """The code's step list and the cases here are the same set."""
+        from pylean.verification.discharge import LINEAR_STEPS
+        assert {c[0] for c in LINEAR_STEP_CASES} == set(LINEAR_STEPS)
+
+    def test_every_named_step_is_documented(self):
+        """docs/DESIGN.md lists every step the code names."""
+        from pylean.verification.discharge import LINEAR_STEPS
+        doc = (Path(__file__).resolve().parents[2] / "docs" /
+               "DESIGN.md").read_text(encoding="utf-8")
+        missing = [step for step in LINEAR_STEPS
+                   if "`%s`" % step not in doc]
+        assert missing == []

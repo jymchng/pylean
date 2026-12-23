@@ -66,6 +66,7 @@ from pylean.verification.weakest_precondition import (
     Break,
     Continue,
     Fail,
+    UnrolledFor,
     wp,
     safety_obligations,
 )
@@ -332,6 +333,12 @@ class _BodyTranslator:
         self.scopes: List[Dict[str, Sym]] = []
         self.counter = 0
         self.annotations = annotations or {}
+        # Depth of literal-`for` bodies being unrolled.  A `break`/`continue`
+        # translated inside one records the scope it occurs in, which is what
+        # the unrolling's wp uses to check that exit in the right state.  A
+        # `while`'s exits carry it too but ignore it (its invariant is the
+        # summary), and nested loops are unaffected.
+        self._unrolling = 0
 
     def fresh(self, base: str) -> Sym:
         self.counter += 1
@@ -388,9 +395,9 @@ class _BodyTranslator:
             msg = s.msg.id if isinstance(s.msg, pyast.Name) else ""
             return [Assert(cond, msg)], scope
         if isinstance(s, pyast.Break):
-            return [Break()], scope
+            return [Break(dict(scope) if self._unrolling else None)], scope
         if isinstance(s, pyast.Continue):
-            return [Continue()], scope
+            return [Continue(dict(scope) if self._unrolling else None)], scope
         if isinstance(s, pyast.While):
             cond = _translate_expr(s.test, scope)
             body = self.translate_list(s.body, scope)
@@ -620,13 +627,17 @@ class _BodyTranslator:
         unrolling can model exactly: a ``break`` ends the copy and drops every
         later one, a ``continue`` drops the rest of the copy and the next one
         starts, so the exit assert is translated in the scope the last
-        executed copy left - the break's state, not a later copy's.  A
-        ``break``/``continue`` inside a branch of the body would leave the
-        following copies running only on the other path, and the flat
-        statement list has no join to represent both exits; it is refused by
-        name rather than unrolled wrongly.  A nested real loop is left alone:
-        its ``break``/``continue`` belong to it, and the ``While`` rule
-        handles them.
+        executed copy left - the break's state, not a later copy's.
+
+        An exit inside a branch is kept as the branch's own ``if`` and
+        handled by the ``UnrolledFor`` wp: the branch that exits is checked
+        against the postcondition in the state it leaves, while the other
+        branch goes on with the later copies.  The copies are then one
+        ``UnrolledFor`` statement (with the scopes each starts and ends in)
+        rather than a flat list, because the two exits of one branch are
+        checked in different states and only the scopes say which is which.
+        A nested real loop is left alone: its ``break``/``continue`` belong to
+        it, and the ``While`` rule handles them.
         """
         if not isinstance(s.target, pyast.Name):
             raise ValueError("only a simple name as the `for` target is "
@@ -641,34 +652,44 @@ class _BodyTranslator:
                                  "not supported")
         values = [_translate_expr(element, scope) for element in elements]
         out: List = []
+        copies: List = []
+        entry_scopes: List = []
         current = dict(scope)
-        for number, value in enumerate(values, start=1):
-            element_var = self.fresh(s.target.id)
-            out.append(Assign(element_var.name, value))
-            inner = dict(current)
-            inner[s.target.id] = element_var
-            for inv in self._invariant_exprs(s, inner):
-                out.append(Assert(inv, "loop invariant (iteration %d)"
-                                  % number))
-            leave = None
-            for stmt in s.body:
-                new_stmts, inner = self.translate_stmt(stmt, inner)
-                for translated in new_stmts:
-                    hidden = self._branch_exit(translated)
-                    if hidden is not None:
-                        raise ValueError(
-                            "a `%s` inside a branch of a `for` over a "
-                            "tuple/list literal is not supported"
-                            % type(hidden).__name__.lower())
-                    if isinstance(translated, (Break, Continue)):
-                        leave = translated
+        branch_exit = False
+        self._unrolling += 1
+        try:
+            for number, value in enumerate(values, start=1):
+                element_var = self.fresh(s.target.id)
+                inner = dict(current)
+                inner[s.target.id] = element_var
+                entry_scopes.append(dict(inner))
+                copy: List = [Assign(element_var.name, value)]
+                for inv in self._invariant_exprs(s, inner):
+                    copy.append(Assert(inv, "loop invariant (iteration %d)"
+                                       % number))
+                leave = None
+                for stmt in s.body:
+                    new_stmts, inner = self.translate_stmt(stmt, inner)
+                    for translated in new_stmts:
+                        if self._branch_exit(translated) is not None:
+                            branch_exit = True
+                        if isinstance(translated, (Break, Continue)):
+                            leave = translated
+                            break
+                        copy.append(translated)
+                    if leave is not None:
                         break
-                    out.append(translated)
-                if leave is not None:
+                copies.append(copy)
+                current = inner
+                if isinstance(leave, Break):
                     break
-            current = inner
-            if isinstance(leave, Break):
-                break
+        finally:
+            self._unrolling -= 1
+        if branch_exit:
+            out.append(UnrolledFor(copies, entry_scopes, dict(current)))
+        else:
+            for copy in copies:
+                out.extend(copy)
         for inv in self._invariant_exprs(s, current):
             out.append(Assert(inv, "loop invariant (exit)"))
         return out, current
@@ -676,10 +697,10 @@ class _BodyTranslator:
     def _branch_exit(self, stmt) -> Optional[object]:
         """A ``break``/``continue`` hidden in a branch of ``stmt``, or None.
 
-        The unrolling only models an exit written directly in the body, so a
-        branch that contains one is refused.  The walk stops at ``While``: a
-        nested real loop owns its own exits, and the ``While`` rule handles
-        them.
+        The unrolling handles one inside a branch through the ``UnrolledFor``
+        wp; this only detects it, to decide whether the copies must stay one
+        statement.  The walk stops at ``While``: a nested real loop owns its
+        own exits, and the ``While`` rule handles them.
         """
         if isinstance(stmt, If):
             return self._branch_exit_in(stmt.then) \

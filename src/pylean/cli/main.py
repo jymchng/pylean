@@ -15,7 +15,7 @@ Commands::
     pylean verify-program file.py [--json]
                                  verify contract-annotated functions
     pylean report file.py         verification report (JSON with --json)
-    pylean certificate-verify file.json [--json]
+    pylean certificate-verify file.json [--statement NAME] [--json]
                                  re-validate a serialised proof certificate
     pylean version                print the version
 """
@@ -812,7 +812,27 @@ def cmd_certificate_verify(args) -> int:
     except CertificateError as e:
         return fail(str(e))
 
-    report = check_certificate(reset_environment(), cert)
+    env = reset_environment()
+    if args.statement:
+        # The certificate says what it proves, but nothing said it is the
+        # theorem the caller asked for: a valid certificate for a *different*
+        # statement passes check_certificate. `--statement NAME` compares the
+        # recorded statement with the declaration of that name before the
+        # kernel re-checks anything, using definitional equality because the
+        # statement was rebuilt from text (binder names and unfolding may
+        # differ while the proposition does not).
+        from pylean.kernel import Converter
+        decl = env.find(args.statement)
+        if decl is None:
+            return fail("unknown declaration: " + args.statement,
+                        cert.name, cert.axioms, cert.kernel_version)
+        if not Converter(env).is_def_eq(cert.statement, decl.type):
+            return fail(
+                "statement mismatch: the certificate proves %s, but %s is "
+                "declared as %s" % (cert.statement.to_string(),
+                                    args.statement, decl.type.to_string()),
+                cert.name, cert.axioms, cert.kernel_version)
+    report = check_certificate(env, cert)
     payload = {
         "file": path,
         "ok": report.ok,
@@ -917,6 +937,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file")
     p.add_argument("--json", action="store_true",
                    help="print the result as one JSON object")
+    p.add_argument("--statement", metavar="NAME",
+                   help="require the certificate's statement to be the "
+                        "declaration of NAME in the standard library")
     p.set_defaults(fn=cmd_certificate_verify)
     return parser
 

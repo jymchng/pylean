@@ -709,7 +709,7 @@ an unresolved obligation. The exit status is the same table for both commands an
 both modes: 0 only for `VERIFIED`, 1 for `PARTIALLY VERIFIED`, `FAILED`, a
 load error or a function the verifier cannot analyse.
 
-## `pylean certificate-verify FILE [--json]`
+## `pylean certificate-verify FILE [--statement NAME] [--json]`
 
 Re-validates a serialised proof certificate with the kernel. `FILE` is a
 JSON document in the shape `ProofCertificate.to_dict()` produces
@@ -783,6 +783,41 @@ With `--json` the result is one object instead of the text:
 
 `axioms` is the footprint recorded in the document; `error` carries the
 rejection reason (or the read/parse error) when `ok` is `false`.
+
+`--statement NAME` additionally requires the certificate to be about the
+declaration `NAME` in the standard library: before the kernel re-checks
+anything, the recorded statement is compared (by definitional equality, since
+it was rebuilt from text) with that declaration's type. A valid certificate
+for a *different* theorem is therefore rejected instead of verified.
+
+```bash
+pylean certificate-verify add_zero.json --statement add_zero
+```
+
+```
+certificate: add_zero
+  kernel version: pylean-kernel-1
+  axioms: none
+  result: VERIFIED
+```
+
+```bash
+pylean certificate-verify certificate.json --statement add_zero
+```
+
+```
+CERTIFICATE ERROR: statement mismatch: the certificate proves (n : Nat) -> ({Eq 1} Nat n n), but add_zero is declared as (n : Nat) -> ({Eq 1} Nat (Nat.add n Nat.zero) n)
+```
+
+A `NAME` the standard library does not declare is an error of its own:
+
+```
+CERTIFICATE ERROR: unknown declaration: no_such_decl_xyz
+```
+
+Without the flag the statement is not compared with anything, which is the
+behaviour above: the certificate's own statement is what the proof is checked
+against.
 
 ## `pylean version`
 

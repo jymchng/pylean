@@ -181,6 +181,71 @@ def test_certificate_verify_json_rejection(certificate, tmp_path, capsys):
     assert "axiom footprint mismatch" in payload["error"]
 
 
+# ---------------------------------------------------------------------------
+# --statement NAME: the certificate must be about that declaration
+# ---------------------------------------------------------------------------
+
+
+def _declaration_certificate(tmp_path, name):
+    """A certificate for a stdlib declaration's own statement and proof."""
+    env = build_stdlib()
+    decl = env.get(name)
+    cert = make_certificate(env, name, decl.type, decl.value)
+    path = tmp_path / (name + ".json")
+    path.write_text(json.dumps(cert.to_dict()), encoding="utf-8")
+    return path
+
+
+def test_certificate_verify_statement_matches_the_declaration(tmp_path,
+                                                              capsys):
+    """--statement NAME accepts a certificate that proves NAME's statement."""
+    path = _declaration_certificate(tmp_path, "add_zero")
+    assert main(["certificate-verify", str(path),
+                 "--statement", "add_zero"]) == 0
+    captured = capsys.readouterr()
+    assert "certificate: add_zero" in captured.out
+    assert "result: VERIFIED" in captured.out
+    assert captured.err == ""
+
+
+def test_certificate_verify_statement_mismatch_is_rejected(certificate,
+                                                           capsys):
+    """The my_refl certificate is not the declaration of add_zero."""
+    assert main(["certificate-verify", str(certificate),
+                 "--statement", "add_zero"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("CERTIFICATE ERROR: statement mismatch:")
+    assert "add_zero" in captured.err
+    assert "result: VERIFIED" not in captured.out
+
+
+def test_certificate_verify_statement_mismatch_json(certificate, capsys):
+    """The mismatch is a rejection in the JSON payload too."""
+    assert main(["certificate-verify", str(certificate),
+                 "--statement", "add_zero", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["name"] == "my_refl"
+    assert "statement mismatch" in payload["error"]
+
+
+def test_certificate_verify_statement_unknown_name(certificate, capsys):
+    """A NAME the standard library does not declare is an error of its own."""
+    assert main(["certificate-verify", str(certificate),
+                 "--statement", "no_such_decl_xyz"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("CERTIFICATE ERROR:")
+    assert "unknown declaration: no_such_decl_xyz" in err
+
+
+def test_certificate_verify_without_statement_is_unchanged(certificate,
+                                                           capsys):
+    """No flag: the statement is not compared with anything (the default)."""
+    assert main(["certificate-verify", str(certificate)]) == 0
+    out = capsys.readouterr().out
+    assert "result: VERIFIED" in out
+
+
 def test_terms_round_trip_through_the_text_rendering():
     """Every stdlib statement and proof survives to_string -> parse_term.
 

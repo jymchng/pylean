@@ -41,6 +41,7 @@ MODELLED_STATEMENTS = (
     "Match",
     "Try",
     "Expr",
+    "Raise",
     "Return",
 )
 
@@ -53,6 +54,7 @@ GOLDEN_OBLIGATIONS = [
     "loop exit (line 21)",
     "division safety",
     "postcondition",
+    "exception path (ValueError)",
 ]
 
 

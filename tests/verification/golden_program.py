@@ -51,6 +51,8 @@ def golden(n: int, d: int) -> int:
     except ZeroDivisionError:
         total = 0
     assert total >= 0
+    if d <= 0:
+        raise ValueError("d must be positive")
     print(total)
     return total
 
@@ -87,5 +89,7 @@ def companion(n: int, d: int) -> int:
     except ZeroDivisionError:
         total = 0
     assert total >= 0
+    if d <= 0:
+        raise ValueError("d must be positive")
     print(total)
     return total - 1

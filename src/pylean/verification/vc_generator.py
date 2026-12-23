@@ -68,6 +68,7 @@ from pylean.verification.weakest_precondition import (
     Fail,
     UnrolledFor,
     Noop,
+    Raise,
     wp,
     safety_obligations,
 )
@@ -294,6 +295,33 @@ def _mk_binop(op: str, left: Sym, right: Sym) -> Sym:
             "%": Mod}[op](left, right)
 
 
+def _translate_operand(node: pyast.expr,
+                       scope: Dict[str, Sym]) -> Optional[Sym]:
+    """Translate an evaluated operand, dropping a plain string constant.
+
+    A message like ``raise ValueError("negative")`` has no symbolic content
+    and no safety obligation, while everything else is translated normally.
+    """
+    if isinstance(node, pyast.Constant) and isinstance(node.value, str):
+        return None
+    return _translate_expr(node, scope)
+
+
+def _raised_exceptions(stmts: List) -> List[str]:
+    """The exception names raised anywhere in ``stmts``."""
+    names: List[str] = []
+    for stmt in stmts:
+        if isinstance(stmt, Raise):
+            names.append(stmt.exception)
+        elif isinstance(stmt, If):
+            names.extend(_raised_exceptions(stmt.then))
+            names.extend(_raised_exceptions(stmt.orelse))
+        elif isinstance(stmt, While):
+            names.extend(_raised_exceptions(stmt.body))
+            names.extend(_raised_exceptions(stmt.orelse))
+    return names
+
+
 ast_name = pyast.Name
 
 
@@ -413,6 +441,8 @@ class _BodyTranslator:
             return self.translate_match(s, scope), scope
         if isinstance(s, pyast.Try):
             return self.translate_try(s, scope), scope
+        if isinstance(s, pyast.Raise):
+            return self.translate_raise(s, scope)
         if isinstance(s, (pyast.Import, pyast.ImportFrom, pyast.Pass)):
             return [], scope
         if isinstance(s, pyast.Expr):
@@ -441,6 +471,36 @@ class _BodyTranslator:
                 for a in call.args]
         args.extend(_translate_expr(k.value, scope) for k in call.keywords)
         return [Noop(args)], scope
+
+    def translate_raise(self, s: pyast.Raise,
+                        scope: Dict[str, Sym]) -> Tuple[List, Dict[str, Sym]]:
+        """Translate ``raise X(...)`` into a ``Raise`` that ends the path.
+
+        ``X`` labels the exception obligation; the arguments are kept because
+        they are evaluated (and so walked for safety) before the exception
+        leaves.  A string argument is a message with no symbolic content and
+        is dropped, but any other argument is translated.  A bare ``raise``
+        and ``raise ... from ...`` have no state to model here and refuse by
+        name.
+        """
+        if s.cause is not None:
+            raise ValueError("a `raise ... from ...` is not supported")
+        if s.exc is None:
+            raise ValueError("a bare `raise` is not supported")
+        exc = s.exc
+        if isinstance(exc, pyast.Name):
+            name = exc.id
+            exprs: List[Sym] = []
+        elif isinstance(exc, pyast.Call) and isinstance(exc.func, pyast.Name):
+            name = exc.func.id
+            exprs = [e for e in (_translate_operand(a, scope)
+                                 for a in exc.args) if e is not None]
+            exprs.extend(e for e in (_translate_operand(k.value, scope)
+                                     for k in exc.keywords)
+                         if e is not None)
+        else:
+            raise ValueError("unsupported raise expression")
+        return [Raise(name, exprs)], scope
 
     def translate_try(self, s: pyast.Try, scope: Dict[str, Sym]) -> List:
         """Translate a `try`/`except ZeroDivisionError` into the `if` rule.
@@ -480,6 +540,14 @@ class _BodyTranslator:
         if handler.name:
             raise ValueError("an `except` that binds a name is not supported")
         body = self.translate_list(s.body, scope)
+        if "ZeroDivisionError" in _raised_exceptions(body):
+            # The handler is translated as the alternative to a zero divisor,
+            # not to an explicit raise: modelling it as catching the raise
+            # would need a second kind of handler path.  Refuse by name
+            # instead of letting the raise slip past the handler.
+            raise ValueError(
+                "a `raise ZeroDivisionError` inside a `try` with a "
+                "ZeroDivisionError handler is not supported")
         caught = self.translate_list(handler.body, scope)
         conditions = []
         for _label, formula in safety_obligations(body):
@@ -1155,13 +1223,14 @@ def verify_program(f: Callable,
     body_wp, side = wp(stmts, post)
     for label, formula in side:
         if (label.startswith("loop invariant initialization")
-                or label.startswith("loop invariant (")):
-            # The initialization obligation and an unrolled loop's checks are
-            # proved in the state their loop is entered from, where the
-            # function's precondition holds: the main obligation gets it as an
-            # implication's premise, and these have to as well or a check
-            # whose invariant follows from `requires` would report a failure
-            # it does not have.
+                or label.startswith("loop invariant (")
+                or label.startswith("exception path")):
+            # The initialization obligation, an unrolled loop's checks and an
+            # exception path are proved in the state they are reached from,
+            # where the function's precondition holds: the main obligation
+            # gets it as an implication's premise, and these have to as well
+            # or a check whose invariant follows from `requires` would report
+            # a failure it does not have.
             formula = Implies(pre, formula)
         obligations.append(Obligation(label, formula, "FAILED"))
     # The safety walk starts from the function's precondition: it is assumed

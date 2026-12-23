@@ -90,6 +90,16 @@ def try_with_bound_name(a: int, b: int) -> int:
     return 0
 
 
+@contract
+@ensures(lambda result: result == 0)
+def try_with_raised_zero_division(a: int, b: int) -> int:
+    try:
+        raise ZeroDivisionError("no")
+    except ZeroDivisionError:
+        return 0
+    return 0
+
+
 def _statuses(report, kind):
     return [o.status for o in report.obligations if o.kind == kind]
 
@@ -133,6 +143,8 @@ class TestRefusedShapes:
         (try_with_other_exception, "an `except` of another exception"),
         (try_with_bare_except, "an `except` without an exception type"),
         (try_with_bound_name, "an `except` that binds a name"),
+        (try_with_raised_zero_division,
+         "a `raise ZeroDivisionError` inside a `try`"),
     ])
     def test_unmodeled_shapes_refuse_by_name(self, fn, message):
         with pytest.raises(ValueError, match=message):

@@ -231,9 +231,12 @@ language, not kernel terms:
    constant evaluation, kernel-backed linear `Nat` reasoning, then
    optional external solvers.
 5. **Statuses.** `VERIFIED` only for the first two. A solver answer is
-   `UNVERIFIED (solver)` and is never a theorem. Everything else is
-   `FAILED`, and `VerificationReport.render()` never claims more than was
-   proved.
+   `UNVERIFIED (solver: <backend>)`: the backend that answered and a
+   one-line reason (no certificate reconstruction) travel with it, in the
+   rendered report and as the `--json` fields `backend` and `reason`, and
+   it is never a theorem. A solver that finds a counterexample leaves the
+   obligation `FAILED`. Everything else is `FAILED`, and
+   `VerificationReport.render()` never claims more than was proved.
 
 ## Solvers and the trust policy
 
@@ -241,7 +244,11 @@ language, not kernel terms:
 answers are untrusted by construction: `solvers/certificate.py` defines
 the reconstruction interface and no backend implements it, so a solver
 result can never enter the environment. This is an explicit, auditable
-gap rather than a silent trust assumption.
+gap rather than a silent trust assumption. `solver_discharger`
+(`verification/discharge.py`) is the discharger that consults them after
+the kernel-backed checker, and it names the backend that answered and the
+reason the answer is not a proof; the default `verify_program` keeps the
+kernel-only `default_discharger`.
 
 ## Why Python?
 

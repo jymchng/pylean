@@ -140,6 +140,16 @@ only for the containers it knows; an indexed container would need its index
 remapped through the mapped recursor as well.  The container's standard shape
 is checked before the recursor is installed.
 
+The three field sides are pinned as exact strings in
+`tests/kernel/test_nested_inductive.py`. A direct field is the plain IH:
+`(t : Tree) -> (ih_t : (motive t)) -> (motive (Tree.node t))`. A container of a
+type that is *not* the inductive gets an ordinary argument and no IH at all:
+`(children : ({List 1} Nat)) -> (motive (Tree.node children))` - so what
+decides the IH is the occurrence of the inductive inside the container, not
+the container. A container of the inductive gets the fold:
+`(ih_children : (__C : Sort u) -> (__f : (__h : Tree) -> (__ph : (motive __h))
+-> (__acc : __C) -> __C) -> (__z : __C) -> __C)`.
+
 The recursor's iota rule is pinned by `tests/kernel/test_recursor_iota.py`
 for *parameterised* inductives, where the motive is a function of the
 parameter and the computation has to substitute both it and the induction

@@ -300,12 +300,13 @@ def test_a_nested_mutual_member_is_rejected(env):
 
 
 
-def test_the_direct_field_gets_the_plain_induction_hypothesis(env):
+def test_the_direct_field_gets_the_plain_induction_hypothesis():
     """The recursor argument for a direct field, pinned exactly.
 
     The IH is the motive at the field itself - no mapping, no container - which
-    is the shape a nested field cannot have.
+    is the shape a nested field does not have.
     """
+    env = build_stdlib()
     declare_inductive(
         env, "Tree", (), [], [],
         [("Tree.leaf", TREE), ("Tree.node", Pi("t", TREE, TREE))],
@@ -315,13 +316,14 @@ def test_the_direct_field_gets_the_plain_induction_hypothesis(env):
             "(motive (Tree.node t)))") in text
 
 
-def test_a_container_of_a_non_recursive_type_is_an_ordinary_argument(env):
+def test_a_container_of_a_non_recursive_type_is_an_ordinary_argument():
     """`List Nat` is a field, but Nat is not the inductive: no IH is built.
 
     This is the other side of the rule - a container is not what decides the
     IH, the occurrence of the inductive inside it is - and the pinned string
     shows there is no `ih_` binder at all.
     """
+    env = build_stdlib()
     declare_inductive(
         env, "Tree", (), [], [],
         [("Tree.leaf", TREE), ("Tree.node", Pi("children", _list(NAT), TREE))],

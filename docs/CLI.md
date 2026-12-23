@@ -475,8 +475,9 @@ status 1, in both modes.
 
 ## `pylean search PATTERN`
 
-Case-insensitive substring search over the names in the default
-environment:
+Case-insensitive regular-expression search (`re.search`) over the names in
+the default environment. A plain word is a regex that matches itself, so
+the simple use is unchanged:
 
 ```bash
 pylean search Nat.add
@@ -485,6 +486,30 @@ pylean search Nat.add
 ```
 Nat.add
 (1 match(es))
+```
+
+A pattern with regex syntax finds a family of names - `.` matches any
+character, `(add|mul)` is an alternation:
+
+```bash
+pylean search 'Nat\.(add|mul)'
+```
+
+```
+Nat.add
+Nat.mul
+(2 match(es))
+```
+
+An invalid pattern is one error line naming it and the parser's reason,
+with exit status 1 and no traceback:
+
+```bash
+pylean search '('
+```
+
+```
+ERROR: invalid search pattern '(': missing ), unterminated subpattern at position 0
 ```
 
 With `--json` the command prints one JSON array instead of the human text,

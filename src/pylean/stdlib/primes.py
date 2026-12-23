@@ -16,6 +16,7 @@ from pylean.kernel import (
     Environment,
     BinderInfo,
     declare_inductive,
+    level_imax,
     level_param,
     level_zero,
     level_one,
@@ -1734,6 +1735,320 @@ def _declare_strong_ind(env: Environment, b: TermBuilder) -> None:
                       napp(nconst("le_refl"), nvar("n"))))))
     b.add_theorem("strong_ind", to_de_brujin(ty, []),
                   to_de_brujin(val, []))
+
+
+def _declare_strong_rec(env: Environment, b: TermBuilder) -> None:
+    # Sumbool A B : Type, a decision that carries which side holds.
+    left_ctor = ntelescope(
+        [("A", NProp, BinderInfo.IMPLICIT),
+         ("B", NProp, BinderInfo.IMPLICIT),
+         ("h", nvar("A"), BinderInfo.DEFAULT)],
+        napp(nconst("Sumbool"), nvar("A"), nvar("B")))
+    right_ctor = ntelescope(
+        [("A", NProp, BinderInfo.IMPLICIT),
+         ("B", NProp, BinderInfo.IMPLICIT),
+         ("h", nvar("B"), BinderInfo.DEFAULT)],
+        napp(nconst("Sumbool"), nvar("A"), nvar("B")))
+    declare_inductive(
+        env, "Sumbool", (),
+        [("A", to_de_brujin(NProp, [])), ("B", to_de_brujin(NProp, []))],
+        [],
+        [("Sumbool.left", to_de_brujin(left_ctor, [])),
+         ("Sumbool.right", to_de_brujin(right_ctor, []))],
+        level_one())
+
+    def _sum_left(a, c, h):
+        return napp(nconst("Sumbool.left"), a, _not(a), h)
+
+    def _sum_right(a, c, h):
+        return napp(nconst("Sumbool.right"), a, _not(a), h)
+
+    def _transport(fam, a, c, h, ha, level):
+        # Eq.rec at the motive universe `level`: h : a = c, ha : fam a
+        motive = nlam("__x", Nat,
+                      nlam("__h", _eq(a, nvar("__x")),
+                           napp(fam, nvar("__x"))))
+        return napp(nconst("Eq.rec", U1, level), Nat, a, motive, ha, c, h)
+
+    def _transport_back(fam, a, c, h, ha, level):
+        # from h : a = c and ha : fam c, get fam a -- without eq_symm, so
+        # that the transport still computes when h is Eq.refl
+        motive = nlam(
+            "__x", Nat,
+            nlam("__h", _eq(a, nvar("__x")),
+                 nimp(napp(fam, nvar("__x")), napp(fam, a))))
+        ident = nlam("__z", napp(fam, a), nvar("__z"))
+        transported = napp(nconst("Eq.rec", U1, level), Nat, a, motive,
+                           ident, c, h)
+        return napp(transported, ha)
+
+    # le_sum : forall a b, Sumbool (a <= b) (Not (a <= b))   (a definition,
+    # so it computes on numerals)
+    ty = npi("a", Nat, npi("b", Nat,
+         napp(nconst("Sumbool"), _le(nvar("a"), nvar("b")),
+              _not(_le(nvar("a"), nvar("b"))))))
+    motive_a = nlam(
+        "a", Nat,
+        npi("b", Nat,
+            napp(nconst("Sumbool"), _le(nvar("a"), nvar("b")),
+                 _not(_le(nvar("a"), nvar("b"))))))
+    case_a_zero = nlam(
+        "b", Nat,
+        napp(nconst("Sumbool.left"), _le(Zero, nvar("b")),
+             _not(_le(Zero, nvar("b"))),
+             napp(nconst("zero_le"), nvar("b"))))
+    sum_succ = napp(nconst("Sumbool"),
+                    _le(_succ(nvar("a")), _succ(nvar("k"))),
+                    _not(_le(_succ(nvar("a")), _succ(nvar("k")))))
+    motive_b = nlam(
+        "k", Nat,
+        napp(nconst("Sumbool"), _le(_succ(nvar("a")), nvar("k")),
+             _not(_le(_succ(nvar("a")), nvar("k")))))
+    case_b_zero = napp(
+        nconst("Sumbool.right"),
+        _le(_succ(nvar("a")), Zero),
+        _not(_le(_succ(nvar("a")), Zero)),
+        nlam("h", _le(_succ(nvar("a")), Zero),
+             napp(nconst("succ_ne_zero"), nvar("a"),
+                  napp(nconst("le_zero"), _succ(nvar("a")), nvar("h")))))
+    case_left = nlam(
+        "hl", _le(nvar("a"), nvar("k")),
+        napp(nconst("Sumbool.left"),
+             _le(_succ(nvar("a")), _succ(nvar("k"))),
+             _not(_le(_succ(nvar("a")), _succ(nvar("k")))),
+             napp(napp(napp(nconst("le_succ_of_le"), nvar("a")),
+                       nvar("k")), nvar("hl"))))
+    case_right = nlam(
+        "hr", _not(_le(nvar("a"), nvar("k"))),
+        napp(nconst("Sumbool.right"),
+             _le(_succ(nvar("a")), _succ(nvar("k"))),
+             _not(_le(_succ(nvar("a")), _succ(nvar("k")))),
+             nlam("hss", _le(_succ(nvar("a")), _succ(nvar("k"))),
+                  napp(nvar("hr"),
+                       napp(napp(napp(nconst("le_succ_succ"),
+                                      nvar("a")), nvar("k")),
+                            nvar("hss"))))))
+    sum_b = napp(nconst("Sumbool.rec", level_one()),
+                 _le(nvar("a"), nvar("k")),
+                 _not(_le(nvar("a"), nvar("k"))),
+                 nlam("_s",
+                      napp(nconst("Sumbool"), _le(nvar("a"), nvar("k")),
+                           _not(_le(nvar("a"), nvar("k")))),
+                      sum_succ),
+                 case_left, case_right, napp(nvar("ih"), nvar("k")))
+    case_b_succ = nlam(
+        "k", Nat, nlam("ih_b", napp(motive_b, nvar("k")), sum_b))
+    case_a_succ = nlam(
+        "a", Nat, nlam(
+            "ih", napp(motive_a, nvar("a")),
+            nlam("b", Nat,
+                 _nat_rec(motive_b, case_b_zero, case_b_succ, nvar("b"),
+                          level=level_one()))))
+    le_sum_val = nlam(
+        "a", Nat, nlam(
+            "b", Nat,
+            napp(_nat_rec(motive_a, case_a_zero, case_a_succ, nvar("a"),
+                          level=level_one()), nvar("b"))))
+    b.add_def("le_sum", to_de_brujin(ty, []), to_de_brujin(le_sum_val, []))
+
+    # eq_sum : forall a b, Sumbool (a = b) (Not (a = b))   (a definition).
+    # On the diagonal it computes to `left (Eq.refl a)`.
+    ty = npi("a", Nat, npi("b", Nat,
+         napp(nconst("Sumbool"), _eq(nvar("a"), nvar("b")),
+              _not(_eq(nvar("a"), nvar("b"))))))
+    motive_a = nlam(
+        "a", Nat,
+        npi("b", Nat,
+            napp(nconst("Sumbool"), _eq(nvar("a"), nvar("b")),
+                 _not(_eq(nvar("a"), nvar("b"))))))
+    motive_b = nlam(
+        "k", Nat,
+        napp(nconst("Sumbool"), _eq(_succ(nvar("a")), nvar("k")),
+             _not(_eq(_succ(nvar("a")), nvar("k")))))
+    case_a_zero = nlam(
+        "b", Nat,
+        _nat_rec(
+            nlam("k", Nat,
+                 napp(nconst("Sumbool"), _eq(Zero, nvar("k")),
+                      _not(_eq(Zero, nvar("k"))))),
+            _sum_left(_eq(Zero, Zero), None, _rfl(Zero)),
+            nlam("k", Nat, nlam(
+                "ih",
+                napp(nconst("Sumbool"), _eq(Zero, nvar("k")),
+                     _not(_eq(Zero, nvar("k")))),
+                _sum_right(_eq(Zero, _succ(nvar("k"))), None,
+                           napp(nconst("zero_ne_succ"), nvar("k"))))),
+            nvar("b"), level=level_one()))
+    eq_succ_motive = nlam(
+        "_s",
+        napp(nconst("Sumbool"), _eq(nvar("a"), nvar("k")),
+             _not(_eq(nvar("a"), nvar("k")))),
+        napp(nconst("Sumbool"), _eq(_succ(nvar("a")), _succ(nvar("k"))),
+             _not(_eq(_succ(nvar("a")), _succ(nvar("k"))))))
+    eq_left = nlam(
+        "h", _eq(nvar("a"), nvar("k")),
+        _sum_left(_eq(_succ(nvar("a")), _succ(nvar("k"))), None,
+                  _transport(
+                      nlam("x", Nat, _eq(_succ(nvar("a")), _succ(nvar("x")))),
+                      nvar("a"), nvar("k"), nvar("h"), _rfl(_succ(nvar("a"))),
+                      level_zero())))
+    eq_right = nlam(
+        "hn", _not(_eq(nvar("a"), nvar("k"))),
+        _sum_right(
+            _eq(_succ(nvar("a")), _succ(nvar("k"))), None,
+            nlam("h", _eq(_succ(nvar("a")), _succ(nvar("k"))),
+                 napp(nvar("hn"),
+                      napp(napp(napp(nconst("succ_inj"), nvar("a")),
+                                nvar("k")), nvar("h"))))))
+    eq_case_succ = napp(nconst("Sumbool.rec", level_one()),
+                       _eq(nvar("a"), nvar("k")),
+                       _not(_eq(nvar("a"), nvar("k"))),
+                       eq_succ_motive, eq_left, eq_right,
+                       napp(nvar("ih"), nvar("k")))
+    case_a_succ = nlam(
+        "a", Nat, nlam(
+            "ih", napp(motive_a, nvar("a")),
+            nlam("b", Nat,
+                 _nat_rec(
+                     motive_b,
+                     _sum_right(_eq(_succ(nvar("a")), Zero), None,
+                                napp(nconst("succ_ne_zero"), nvar("a"))),
+                     nlam("k", Nat, nlam("ih_b", napp(motive_b, nvar("k")),
+                                         eq_case_succ)),
+                     nvar("b"), level=level_one()))))
+    eq_sum_val = nlam(
+        "a", Nat, nlam(
+            "b", Nat,
+            napp(_nat_rec(motive_a, case_a_zero, case_a_succ, nvar("a"),
+                          level=level_one()), nvar("b"))))
+    b.add_def("eq_sum", to_de_brujin(ty, []), to_de_brujin(eq_sum_val, []))
+
+    # Nat.strong_rec :
+    #   (motive : Nat -> Sort u) ->
+    #   (step : (n) -> ((m) -> m < n -> motive m) -> motive n) ->
+    #   (n) -> motive n
+    U = level_param("u")
+    motive_ty = npi("n", Nat, NSort(U))
+    step_ty = npi(
+        "n", Nat,
+        nimp(npi("m", Nat,
+                 nimp(_lt(nvar("m"), nvar("n")),
+                      napp(nvar("motive"), nvar("m")))),
+             napp(nvar("motive"), nvar("n"))))
+    strong_rec_ty = npi(
+        "motive", motive_ty,
+        npi("step", step_ty,
+            npi("n", Nat, napp(nvar("motive"), nvar("n")))))
+    aux_ty = npi(
+        "motive", motive_ty,
+        npi("step", step_ty,
+            npi("n", Nat,
+                npi("m", Nat,
+                    nimp(_le(nvar("m"), nvar("n")),
+                         napp(nvar("motive"), nvar("m")))))))
+    aux_motive = nlam(
+        "n", Nat,
+        npi("m", Nat,
+            nimp(_le(nvar("m"), nvar("n")),
+                 napp(nvar("motive"), nvar("m")))))
+    p0 = napp(
+        napp(nvar("step"), Zero),
+        nlam("j", Nat, nlam(
+            "hj", _lt(nvar("j"), Zero),
+            napp(nconst("False.elim", U),
+                 napp(nvar("motive"), nvar("j")),
+                 napp(nconst("succ_ne_zero"), nvar("j"),
+                      napp(nconst("le_zero"), _succ(nvar("j")),
+                           nvar("hj")))))))
+    m_zero = nvar("m")
+    sum0 = napp(napp(nconst("eq_sum"), m_zero), Zero)
+    motive0 = nlam("_s", napp(nconst("Sumbool"), _eq(m_zero, Zero),
+                             _not(_eq(m_zero, Zero))),
+                   napp(nvar("motive"), m_zero))
+    zero_left = nlam(
+        "heq", _eq(m_zero, Zero),
+        _transport_back(nvar("motive"), m_zero, Zero, nvar("heq"), p0,
+                        U))
+    zero_right = nlam(
+        "hne", _not(_eq(m_zero, Zero)),
+        napp(nconst("False.elim", U),
+             napp(nvar("motive"), m_zero),
+             napp(nvar("hne"),
+                  napp(nconst("le_zero"), m_zero, nvar("hm")))))
+    case_zero = nlam(
+        "m", Nat, nlam(
+            "hm", _le(nvar("m"), Zero),
+            napp(nconst("Sumbool.rec", U), _eq(m_zero, Zero),
+                 _not(_eq(m_zero, Zero)), motive0, zero_left, zero_right,
+                 sum0)))
+    p_succ = napp(
+        napp(nvar("step"), _succ(nvar("k"))),
+        nlam("j", Nat, nlam(
+            "hj", _lt(nvar("j"), _succ(nvar("k"))),
+            napp(napp(nvar("ih"), nvar("j")),
+                 napp(nconst("le_succ_succ"), nvar("j"), nvar("k"),
+                      nvar("hj"))))))
+    sum_eq = napp(napp(nconst("eq_sum"), nvar("m")), _succ(nvar("k")))
+    motive_eq = nlam(
+        "_s", napp(nconst("Sumbool"), _eq(nvar("m"), _succ(nvar("k"))),
+                   _not(_eq(nvar("m"), _succ(nvar("k"))))),
+        napp(nvar("motive"), nvar("m")))
+    eq_left = nlam(
+        "heq", _eq(nvar("m"), _succ(nvar("k"))),
+        _transport_back(nvar("motive"), nvar("m"), _succ(nvar("k")),
+                        nvar("heq"), p_succ, U))
+    sum_le = napp(napp(nconst("le_sum"), nvar("m")), nvar("k"))
+    motive_le = nlam(
+        "_s", napp(nconst("Sumbool"), _le(nvar("m"), nvar("k")),
+                   _not(_le(nvar("m"), nvar("k")))),
+        napp(nvar("motive"), nvar("m")))
+    le_left = nlam(
+        "hmk", _le(nvar("m"), nvar("k")),
+        napp(napp(nvar("ih"), nvar("m")), nvar("hmk")))
+    le_right = nlam(
+        "hnmk", _not(_le(nvar("m"), nvar("k"))),
+        napp(nconst("False.elim", U),
+             napp(nvar("motive"), nvar("m")),
+             _or_elim(
+                 _le(nvar("m"), nvar("k")),
+                 _eq(nvar("m"), _succ(nvar("k"))), FalseC,
+                 nlam("hl", _le(nvar("m"), nvar("k")),
+                      napp(nvar("hnmk"), nvar("hl"))),
+                 nlam("he", _eq(nvar("m"), _succ(nvar("k"))),
+                      napp(nvar("hne"), nvar("he"))),
+                 napp(napp(nconst("le_succ_cases"), nvar("m")),
+                      nvar("k"), nvar("hm")))))
+    eq_right = nlam(
+        "hne", _not(_eq(nvar("m"), _succ(nvar("k")))),
+        napp(nconst("Sumbool.rec", U),
+             _le(nvar("m"), nvar("k")),
+             _not(_le(nvar("m"), nvar("k"))),
+             motive_le, le_left, le_right, sum_le))
+    case_succ = nlam(
+        "k", Nat, nlam(
+            "ih", napp(aux_motive, nvar("k")),
+            nlam("m", Nat, nlam(
+                "hm", _le(nvar("m"), _succ(nvar("k"))),
+                napp(nconst("Sumbool.rec", U),
+                     _eq(nvar("m"), _succ(nvar("k"))),
+                     _not(_eq(nvar("m"), _succ(nvar("k")))),
+                     motive_eq, eq_left, eq_right, sum_eq)))))
+    aux = nlam(
+        "motive", motive_ty, nlam(
+            "step", step_ty, nlam(
+                "n", Nat,
+                _nat_rec(aux_motive, case_zero, case_succ, nvar("n"),
+                         level=level_imax(level_one(), U)))))
+    aux_val = napp(napp(aux, nvar("motive")), nvar("step"))
+    rec_val = napp(napp(aux_val, nvar("n")), nvar("n"),
+                   napp(nconst("le_refl"), nvar("n")))
+    b.add_def("Nat.strong_rec_aux", to_de_brujin(aux_ty, []),
+              to_de_brujin(aux, []), levels=("u",))
+    b.add_def("Nat.strong_rec", to_de_brujin(strong_rec_ty, []),
+              to_de_brujin(nlam("motive", motive_ty,
+                                nlam("step", step_ty,
+                                     nlam("n", Nat, rec_val))), []),
+              levels=("u",))
 
 
 def _declare_decidable(env: Environment, b: TermBuilder) -> None:
@@ -3862,6 +4177,7 @@ def declare_primes(env: Environment) -> None:
     _declare_search(env, b)
     _declare_dvd_dec(env, b)
     _declare_strong_ind(env, b)
+    _declare_strong_rec(env, b)
     _declare_decidable(env, b)
     _declare_prime_divisor(env, b)
     _declare_fact_lemmas(env, b)

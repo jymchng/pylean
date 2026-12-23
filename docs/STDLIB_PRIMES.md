@@ -202,6 +202,54 @@ stated. The remaining ingredients would be:
   `n = product of p ^ v_p(n)` would be an alternative, more computable
   formulation.
 
+## Strong recursion into any Sort
+
+`strong_ind` only eliminates into `Prop`. The Type-valued counterpart is
+`Nat.strong_rec`, derived from `Nat.rec` and a decision-carrying sum:
+
+```text
+Sumbool A B : Type
+  Sumbool.left  : A -> Sumbool A B
+  Sumbool.right : B -> Sumbool A B
+
+le_sum : (a b : Nat) -> Sumbool (a <= b) (Not (a <= b))
+eq_sum : (a b : Nat) -> Sumbool (a = b) (Not (a = b))
+
+Nat.strong_rec :
+  (motive : Nat -> Sort u) ->
+  (step : (n : Nat) -> ((m : Nat) -> m < n -> motive m) -> motive n) ->
+  (n : Nat) -> motive n
+```
+
+`le_sum` and `eq_sum` are *definitions*, not theorems, so the kernel can
+compute them on numerals; `eq_sum a a` computes to `left (Eq.refl a)`.
+`Nat.strong_rec_aux n m (h : m <= n)` recurses structurally on `n`: at
+`succ k` it decides with `eq_sum m (succ k)` whether `m = succ k` (then
+`step` is applied to the hypothesis restricted to `j < succ k`) or, via
+`le_sum m k`, whether `m <= k` (then it recurses at `k`). Termination is
+by construction -- the recursive call is on the predecessor `k` and the
+step only receives a hypothesis for strictly smaller arguments -- so no
+general fixpoint is introduced. The computation rule holds by
+definitional equality: `strong_rec 3` reduces to `step 3` with the
+hypothesis restricted to `m < 3` (checked in
+`tests/kernel/test_strong_rec.py`).
+
+### What is still missing for `factor`
+
+A computable `factor : Nat -> List Nat` is not yet in the library. With
+`Nat.strong_rec` the non-structural recursion itself is available, but the
+step still needs computable decision procedures and their specifications:
+
+- `dvd` as data: a `Sumbool (dvd d m) (Not (dvd d m))` decision (a
+  bounded search for the cofactor, in the style of `le_sum`/`eq_sum`);
+- a least-divisor function with the proofs `1 < d` and `d | m`;
+- a cofactor function with `m = d * k`;
+- from those, `k < n` (needed to call the hypothesis at the proper
+  divisor), then `factor n` by `Nat.strong_rec`, and the specification
+  `product (factor n) = n` with all entries prime.
+
+`Nat.strong_rec` removes the recursion obstacle; the remaining work is the
+computable divisibility decision and its correctness lemmas.
 ## Lists of prime factors
 
 ```text

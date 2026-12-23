@@ -246,6 +246,30 @@ def break_violates_postcondition(n: int) -> int:
 
 
 @contract
+@requires(lambda n: n >= 0)
+@ensures(lambda n, result: result == n)
+def while_else_verified(n: int) -> int:
+    # invariant: n == n
+    while n > 0:
+        break
+    else:
+        return n
+    return n
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda n, result: result == n)
+def while_else_failed(n: int) -> int:
+    # invariant: n >= 0
+    while n > 0:
+        break
+    else:
+        return n + 1
+    return n
+
+
+@contract
 def count_up_variant(n: int) -> int:
     i = 0
     # invariant: i >= 0
@@ -1025,6 +1049,15 @@ def sign(x: int) -> int:
         assert out[0].then == [Assign("y!1", IntVal(1))]
         assert out[0].orelse == []
 
+    def test_while_else_translates_the_tail(self):
+        """`while ... else` keeps the tail on the While statement instead of
+        dropping it: the body and the else block are separate lists."""
+        stmts, _ = translate_body(while_else_verified, {"n": Var("n")})
+        loop = stmts[0]
+        assert isinstance(loop, While)
+        assert loop.body == [Break()]
+        assert loop.orelse == [Return(Var("n"))]
+
     def test_while_without_invariant_comment_raises(self):
         node = self._stmt(self.WHILE_SRC)
         ctx = vc._BodyTranslator({"n": Var("n")})
@@ -1599,6 +1632,31 @@ class TestVerifyProgram:
         assert preserve.kind.startswith("loop invariant preservation (line ")
         assert preserve.status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()
+
+    def test_while_else_verified(self):
+        """The else tail is the normal exit's continuation; both it and the
+        break path establish the postcondition, so the report is VERIFIED."""
+        report = verify_program(while_else_verified)
+        assert report.verified is True
+        assert report.partially_verified is False
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_while_else_tail_that_breaks_the_postcondition_is_failed(self):
+        """The tail runs on the normal exit with n + 1, which the
+        postcondition (result == n) rejects: the exit obligation carries the
+        tail's wp and is FAILED, never VERIFIED.
+
+        The report reads PARTIALLY VERIFIED rather than FAILED because the
+        invariant's initialization and preservation obligations are
+        discharged - the failure is exactly the else tail's half, which is
+        what this pins."""
+        report = verify_program(while_else_failed)
+        assert report.verified is False
+        assert "Result:  VERIFIED" not in report.render()
+        exits = [o for o in report.obligations if o.kind.startswith("loop exit")]
+        assert exits and all(o.status == "FAILED" for o in exits)
+        assert report.obligations[-1].kind == "postcondition"
+        assert report.obligations[-1].status == "FAILED"
 
     def test_for_range_sum_with_invariant_verifies(self):
         """A `for` over `range` is a guarded loop with an invariant: the

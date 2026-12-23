@@ -3554,6 +3554,235 @@ def _declare_factor_list(env: Environment, b: TermBuilder) -> None:
                   to_de_brujin(_n_eq_list(witness_12, l123), []),
                   to_de_brujin(_rfl_list(l123), []))
 
+# -- computable decision procedures and factorisation -------------------------
+def _declare_factor_computable(env: Environment, b: TermBuilder) -> None:
+    BitC = nconst("Bit")
+    bit_zero = nconst("Bit.zero")
+    bit_one = nconst("Bit.one")
+    declare_inductive(
+        env, "Bit", (), [], [],
+        [("Bit.zero", to_de_brujin(nconst("Bit"), [])),
+         ("Bit.one", to_de_brujin(nconst("Bit"), []))],
+        level_one())
+
+    def _list_nat():
+        return napp(nconst("List", U1), Nat)
+
+    def _nil():
+        return napp(nconst("List.nil", U1), Nat)
+
+    def _cons(h, t):
+        return napp(nconst("List.cons", U1), Nat, h, t)
+
+    def _bit_if(cond, ty, if_one, if_zero, level=level_one()):
+        # Bit.rec takes the zero case first, then the one case
+        return napp(nconst("Bit.rec", level), nlam("_b", BitC, ty),
+                    if_zero, if_one, cond)
+
+    # eq_bit : Nat -> Nat -> Bool
+    eq_zero = nlam(
+        "y", Nat,
+        _nat_rec(nlam("_k", Nat, BitC), bit_one,
+                 nlam("k", Nat, nlam("ih", BitC, bit_zero)),
+                 nvar("y"), level=level_one()))
+    eq_succ = nlam(
+        "x", Nat, nlam(
+            "ihx", npi("y", Nat, BitC),
+            nlam("y", Nat,
+                 _nat_rec(nlam("_k", Nat, BitC), bit_zero,
+                          nlam("k", Nat,
+                               nlam("ih", BitC, napp(nvar("ihx"), nvar("k")))),
+                          nvar("y"), level=level_one()))))
+    eq_bit_val = nlam(
+        "x", Nat, nlam(
+            "y", Nat,
+            napp(_nat_rec(nlam("_x", Nat, npi("y", Nat, BitC)),
+                          eq_zero, eq_succ, nvar("x"), level=level_one()),
+                 nvar("y"))))
+    b.add_def("eq_bit", to_de_brujin(npi("x", Nat, npi("y", Nat, BitC)), []),
+              to_de_brujin(eq_bit_val, []))
+
+    # le_bit : Nat -> Nat -> Bool
+    le_zero = nlam("y", Nat, bit_one)
+    le_succ = nlam(
+        "x", Nat, nlam(
+            "ihx", npi("y", Nat, BitC),
+            nlam("y", Nat,
+                 _nat_rec(nlam("_k", Nat, BitC), bit_zero,
+                          nlam("k", Nat,
+                               nlam("ih", BitC, napp(nvar("ihx"), nvar("k")))),
+                          nvar("y"), level=level_one()))))
+    le_bit_val = nlam(
+        "x", Nat, nlam(
+            "y", Nat,
+            napp(_nat_rec(nlam("_x", Nat, npi("y", Nat, BitC)),
+                          le_zero, le_succ, nvar("x"), level=level_one()),
+                 nvar("y"))))
+    b.add_def("le_bit", to_de_brujin(npi("x", Nat, npi("y", Nat, BitC)), []),
+              to_de_brujin(le_bit_val, []))
+
+    # and_bit / or_bit
+    and_bit_val = nlam(
+        "x", BitC, nlam(
+            "y", BitC,
+            _bit_if(nvar("x"), BitC, nvar("y"), bit_zero)))
+    b.add_def("and_bit",
+              to_de_brujin(npi("x", BitC, npi("y", BitC, BitC)), []),
+              to_de_brujin(and_bit_val, []))
+    or_bit_val = nlam(
+        "x", BitC, nlam(
+            "y", BitC,
+            _bit_if(nvar("x"), BitC, bit_one, nvar("y"))))
+    b.add_def("or_bit",
+              to_de_brujin(npi("x", BitC, npi("y", BitC, BitC)), []),
+              to_de_brujin(or_bit_val, []))
+
+    # lt_bit a b := le_bit (succ a) b
+    lt_bit_val = nlam(
+        "a", Nat, nlam(
+            "b", Nat, napp(napp(nconst("le_bit"), _succ(nvar("a"))),
+                           nvar("b"))))
+    b.add_def("lt_bit", to_de_brujin(npi("a", Nat, npi("b", Nat, BitC)), []),
+              to_de_brujin(lt_bit_val, []))
+
+    # search_mul m d bound : is there k <= bound with m = d * k?
+    search_mul_val = nlam(
+        "m", Nat, nlam(
+            "d", Nat, nlam(
+                "bound", Nat,
+                _nat_rec(
+                    nlam("_k", Nat, BitC),
+                    napp(napp(nconst("eq_bit"), nvar("m")), Zero),
+                    nlam("k", Nat, nlam(
+                        "ih", BitC,
+                        napp(napp(nconst("or_bit"),
+                                  napp(napp(nconst("eq_bit"), nvar("m")),
+                                       _mul(nvar("d"), _succ(nvar("k"))))),
+                             nvar("ih")))),
+                    nvar("bound"), level=level_one()))))
+    b.add_def("search_mul",
+              to_de_brujin(npi("m", Nat, npi("d", Nat, npi("bound", Nat,
+                                                          BitC))), []),
+              to_de_brujin(search_mul_val, []))
+
+    # dvd_bit m d : does d divide m?
+    dvd_bit_val = nlam(
+        "m", Nat, nlam(
+            "d", Nat, napp(napp(napp(nconst("search_mul"), nvar("m")),
+                                nvar("d")), nvar("m"))))
+    b.add_def("dvd_bit",
+              to_de_brujin(npi("m", Nat, npi("d", Nat, BitC)), []),
+              to_de_brujin(dvd_bit_val, []))
+
+    # least_from m fuel d : least divisor of m in [d, d + fuel), scanning up
+    # (returns at the first hit, so the recursive call is not evaluated)
+    least_step = nlam(
+        "f", Nat, nlam(
+            "ih", npi("d", Nat, Nat),
+            nlam(
+                "d", Nat,
+                _bit_if(
+                    napp(napp(nconst("and_bit"),
+                              napp(napp(nconst("lt_bit"), _one()),
+                                   nvar("d"))),
+                         napp(napp(nconst("dvd_bit"), nvar("m")),
+                              nvar("d"))),
+                    Nat, nvar("d"), napp(nvar("ih"), _succ(nvar("d")))))))
+    least_from_val = nlam(
+        "m", Nat, nlam(
+            "fuel", Nat, nlam(
+                "d", Nat,
+                napp(_nat_rec(nlam("_f", Nat, npi("d", Nat, Nat)),
+                              nlam("d", Nat, Zero), least_step,
+                              nvar("fuel"), level=level_one()),
+                     nvar("d")))))
+    b.add_def("least_from",
+              to_de_brujin(npi("m", Nat, npi("fuel", Nat, npi("d", Nat,
+                                                              Nat))), []),
+              to_de_brujin(least_from_val, []))
+
+    least_div_val = nlam(
+        "m", Nat, napp(napp(nconst("least_from"), nvar("m")), nvar("m"),
+                       _succ(_one())))
+    b.add_def("least_div", to_de_brujin(npi("m", Nat, Nat), []),
+              to_de_brujin(least_div_val, []))
+
+    # cofactor_aux m d bound : least k <= bound with m = d * k
+    cof_step = nlam(
+        "k", Nat, nlam(
+            "ih", Nat,
+            _bit_if(
+                napp(napp(nconst("eq_bit"), nvar("m")),
+                     _mul(nvar("d"), _succ(nvar("k")))), Nat,
+                _succ(nvar("k")), nvar("ih"))))
+    cofactor_aux_val = nlam(
+        "m", Nat, nlam(
+            "d", Nat, nlam(
+                "bound", Nat,
+                _nat_rec(nlam("_k", Nat, Nat), Zero, cof_step,
+                         nvar("bound"), level=level_one()))))
+    b.add_def("cofactor_aux",
+              to_de_brujin(npi("m", Nat, npi("d", Nat, npi("bound", Nat,
+                                                          Nat))), []),
+              to_de_brujin(cofactor_aux_val, []))
+
+    cofactor_val = nlam(
+        "m", Nat, nlam(
+            "d", Nat,
+            napp(napp(nconst("cofactor_aux"), nvar("m")), nvar("d"),
+                 nvar("m"))))
+    b.add_def("cofactor",
+              to_de_brujin(npi("m", Nat, npi("d", Nat, Nat)), []),
+              to_de_brujin(cofactor_val, []))
+
+    # factor_fuel fuel m : trial-division factorial, with explicit fuel
+    # the two let-bindings are substituted by hand below
+    dv = napp(nconst("least_div"), nvar("m"))
+    cf = napp(napp(nconst("cofactor"), nvar("m")), dv)
+    # force the divisor and the cofactor to numerals before the recursive
+    # call: without sharing in the reducer, an unevaluated argument would be
+    # recomputed at every occurrence
+    force_list_succ = nlam(
+        "k", Nat,
+        nlam("_ih", _list_nat(),
+             _cons(_succ(nvar("dv")), napp(nvar("ih"), _succ(nvar("k"))))))
+    factor_step = nlam(
+        "f", Nat, nlam(
+            "ih", npi("m", Nat, _list_nat()),
+            nlam(
+                "m", Nat,
+                _bit_if(
+                    napp(napp(nconst("le_bit"), nvar("m")), _one()),
+                    _list_nat(),
+                    _nil(),
+                    _nat_rec(
+                        nlam("_d", Nat, _list_nat()), _nil(),
+                        nlam("dv", Nat, nlam(
+                            "_ihd", _list_nat(),
+                            _nat_rec(
+                                nlam("_k", Nat, _list_nat()), _nil(),
+                                force_list_succ,
+                                napp(napp(nconst("cofactor"), nvar("m")),
+                                     _succ(nvar("dv"))),
+                                level=level_one()))),
+                        napp(nconst("least_div"), nvar("m")),
+                        level=level_one())))))
+    factor_fuel_val = nlam(
+        "fuel", Nat, nlam(
+            "m", Nat,
+            napp(_nat_rec(nlam("_f", Nat, npi("m", Nat, _list_nat())),
+                          nlam("m", Nat, _nil()), factor_step,
+                          nvar("fuel"), level=level_one()),
+                 nvar("m"))))
+    b.add_def("factor_fuel",
+              to_de_brujin(npi("fuel", Nat, npi("m", Nat, _list_nat())), []),
+              to_de_brujin(factor_fuel_val, []))
+
+    factor_val = nlam(
+        "n", Nat, napp(napp(nconst("factor_fuel"), nvar("n")), nvar("n")))
+    b.add_def("factor", to_de_brujin(npi("n", Nat, _list_nat()), []),
+              to_de_brujin(factor_val, []))
+
 def declare_primes(env: Environment) -> None:
     """Declare the number-theory vocabulary and prove Euclid's theorem."""
     b = TermBuilder(env)
@@ -3574,3 +3803,4 @@ def declare_primes(env: Environment) -> None:
     _declare_least_search(env, b)
     _declare_euclid_lemma(env, b)
     _declare_factor_list(env, b)
+    _declare_factor_computable(env, b)

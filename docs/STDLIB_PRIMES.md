@@ -270,6 +270,64 @@ theorem over them, and a Type-valued witness evaluated on `12`.
 - Permutation/multiset reasoning on lists to state that two factorisations
   of the same `n` are equal up to reordering.
 
+## Computable factorisation
+
+`src/pylean/stdlib/primes.py` also defines computable helpers over a small
+two-constructor type `Bit` (the stdlib's `Bool` is declared with an extra
+argument on each constructor, so `Bit` is used as the decision result):
+
+| Name | Meaning |
+| --- | --- |
+| `eq_bit`, `le_bit`, `lt_bit` | decidable equality / order, as `Bit` |
+| `and_bit`, `or_bit` | `Bit` connectives |
+| `search_mul m d bound` | is there `k <= bound` with `m = d * k`? |
+| `dvd_bit m d` | `search_mul m d m` |
+| `least_from m fuel d` | least divisor of `m` in `[d, d + fuel)` |
+| `least_div m` | `least_from m m 2` |
+| `cofactor_aux` / `cofactor m d` | least `k` with `m = d * k` |
+| `factor_fuel fuel m` | trial division, with explicit fuel |
+| `factor n` | `factor_fuel n n` |
+
+### What is proved
+
+Only the concrete computations are kernel-checked (in
+`tests/stdlib/test_primes.py`):
+
+```text
+factor 12 = [2, 2, 3]     factor 7 = [7]     factor 1 = []
+product (factor 12) = 12
+```
+
+There is no general specification theorem yet. `factor` and all helpers are
+axiom-free (`env.transitive_axioms(name) == []`).
+
+### What remains (exact gap)
+
+The general statement
+
+```text
+forall n, 1 < n -> product (factor n) = n /\ all_prime (factor n)
+```
+
+is not proved. It needs, for each helper, its correctness lemma:
+
+- `eq_bit a b = Bit.one -> a = b` (and the corresponding negative case),
+- `le_bit a b = Bit.one -> a <= b`,
+- `dvd_bit m d = Bit.one -> dvd d m`,
+- `1 < m -> 1 < least_div m /\ dvd (least_div m) m` (and the least-divisor
+  minimality, which makes it prime),
+- `dvd d m -> m = d * cofactor m d`,
+
+and then an induction on the fuel showing that `factor_fuel` never runs out
+and multiplies back to `m`. Each of these is an induction over the same
+`Nat.rec` scans as the definitions; none is done yet.
+
+`Nat.strong_rec` (PR #113) is not on `main`, so `factor` uses an explicit
+fuel argument. The kernel's reducer has no sharing, so `factor_fuel` forces
+the divisor and the cofactor to numerals before the recursive call;
+otherwise the unevaluated argument would be recomputed at every occurrence
+and `factor 12` would exceed the default reduction fuel.
+
 ## Axiom footprint
 
 Every declaration in the module has an **empty** axiom footprint:

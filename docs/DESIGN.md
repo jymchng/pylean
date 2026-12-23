@@ -275,9 +275,45 @@ undocumented.
 | `postcondition` | `@requires` implies the `@ensures` (and any function-level `@invariant`) at every return | `tests/verification/test_wp.py::TestWpSimpleStatements::test_empty_statement_list_returns_postcondition` | yes, when the formula is in the fragment |
 
 "Kernel-checked fragment" is `discharge.default_discharger`'s: constant
-arithmetic and linear `Nat` identities. Anything outside it stays `FAILED` (or
-`UNVERIFIED (solver: ...)` through `solver_discharger`), and a kind that can
-sometimes be verified is listed as such rather than as always provable.
+arithmetic and linear `Nat` identities, one named step at a time (see "The
+linear steps" below). Anything outside it stays `FAILED` (or `UNVERIFIED
+(solver: ...)` through `solver_discharger`), and a kind that can sometimes be
+verified is listed as such rather than as always provable.
+
+### The linear steps
+
+The untrusted linear checker is a small set of steps rather than one clever
+search, and the set is named in `LINEAR_STEPS`
+(`verification/discharge.py`). `tests/verification/test_discharge.py` has one
+closing and one *one-short* case per name - the same shape with the slack
+removed, which a checker that assumed what it was proving would report as
+proved - and a test that fails when the code's list, the cases and this table
+stop agreeing.
+
+| step | what it concludes | why it is sound |
+| --- | --- | --- |
+| `fact-and` | from `A and B`, the facts of `A` and of `B` | a conjunction is true only when both are, so each side is available |
+| `fact-le` | `a <= b` gives `b - a >= 0` | that is what `a <= b` means over the integers |
+| `fact-lt` | `a < b` gives `b - a - 1 >= 0` | over the integers `a < b` is `a + 1 <= b` |
+| `fact-eq` | `a == b` gives `b - a >= 0` and `a - b >= 0` | an equality is an inequality each way |
+| `fact-not-le` | `not (a <= b)` gives `a - b - 1 >= 0` | not `a <= b` is `a > b`, i.e. `a >= b + 1` |
+| `fact-not-lt` | `not (a < b)` gives `a - b >= 0` | not `a < b` is `a >= b` |
+| `goal-constant` | a goal with no variables is settled by its constant | a closed linear term is its value; strictness needs the constant to be at least 1 |
+| `goal-one-fact` | the goal is one fact plus a nonnegative slack | the fact is `>= 0`, so adding it to the slack cannot make the goal negative |
+| `goal-two-facts` | the goal is two facts plus slack | a sum of nonnegative facts is nonnegative |
+| `goal-three-facts` | the goal is three facts plus slack | a sum of nonnegative facts is nonnegative |
+| `goal-in-premise` | a goal that is the premise or one of its conjuncts | it is already assumed |
+| `goal-eq` | `a == b` | both sides simplify equal, or both `a <= b` and `b <= a` are proved |
+| `goal-le` | `a <= b` | proved as `b - a >= 0` |
+| `goal-lt` | `a < b` | proved as `b - a > 0`, which for integers is `>= 1` |
+| `goal-and` | `A and B` | `A` is proved, then `B` with `A` assumed |
+| `goal-implies` | `A -> B` | `A` is assumed and `B` proved |
+| `goal-true` | `True` | it is the trivial proposition |
+
+The combination steps are sound because every fact is itself known to be
+`>= 0` and facts are only ever added with positive coefficients: a combination
+can prove that the goal is bounded below, never assume the goal it is proving.
+Anything past these steps is left unproved and reported `FAILED`.
 
 ## Solvers and the trust policy
 

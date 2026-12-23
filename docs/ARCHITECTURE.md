@@ -32,7 +32,7 @@ the final step is always `TypeChecker.check_proof`.
 src/pylean/
 ├── kernel/          the trusted core (standard library only)
 ├── logic/           builders for the logical fragment of the stdlib
-├── stdlib/          Nat, Bool, equality, logic, lists
+├── stdlib/          Nat, Bool, equality, logic, lists, primes
 ├── tactics/         the interactive proof engine
 ├── automation/      simp, tauto, norm_num, proof search
 ├── elaboration/     metavariables and unification

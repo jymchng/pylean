@@ -1,0 +1,109 @@
+"""The number-theory standard library: Euclid's theorem, kernel-checked.
+
+Every declaration added by :func:`pylean.stdlib.primes.declare_primes` must
+have an *empty* axiom footprint, and the final theorem and its corollary
+are re-checked by the kernel here.
+"""
+
+import pytest
+
+from pylean.kernel import (
+    Const,
+    Converter,
+    DeclarationKind,
+    Environment,
+    TheoremDecl,
+    TypeChecker,
+    level_one,
+)
+from pylean.logic.named import (
+    napp, nconst, nimp, nlam, npi, nvar, to_de_brujin,
+)
+from pylean.stdlib.base import declare_base
+from pylean.stdlib.nat import declare_nat
+from pylean.stdlib.primes import declare_primes
+
+Nat = nconst("Nat")
+One = napp(nconst("Nat.succ"), nconst("Nat.zero"))
+
+
+def _eq(a, b):
+    return napp(nconst("Eq", level_one()), Nat, a, b)
+
+
+def _and(a, b):
+    return napp(nconst("And"), a, b)
+
+
+def _or(a, b):
+    return napp(nconst("Or"), a, b)
+
+
+def _lt(a, b):
+    return napp(nconst("Lt"), a, b)
+
+
+def _prime(x):
+    return napp(nconst("Prime"), x)
+
+
+def _exists(pred):
+    return napp(nconst("Exists", level_one()), Nat, pred)
+
+
+@pytest.fixture(scope="module")
+def primes_env():
+    """An environment with base + Nat, plus every primes declaration."""
+    env = Environment()
+    declare_base(env)
+    declare_nat(env)
+    before = set(env.decl_names())
+    declare_primes(env)
+    added = sorted(set(env.decl_names()) - before)
+    return env, added
+
+
+def test_primes_declarations_are_all_axiom_free(primes_env):
+    env, added = primes_env
+    assert added  # the module really declared something
+    for name in added:
+        assert env.transitive_axioms(name) == [], name
+    assert env.of_kind(DeclarationKind.AXIOM) == []
+
+
+def test_euclid_theorem_statement_shape(primes_env):
+    env, _ = primes_env
+    decl = env.get("no_finite_primes")
+    expected = to_de_brujin(
+        npi("n", Nat,
+            _exists(nlam("p", Nat, _and(_lt(nvar("n"), nvar("p")),
+                                       _prime(nvar("p")))))), [])
+    assert Converter(env).is_def_eq(decl.type, expected)
+
+
+def test_euclid_theorem_and_corollary_are_kernel_checked(primes_env):
+    env, _ = primes_env
+    tc = TypeChecker(env)
+    for name in ("exists_prime_gt", "no_finite_primes",
+                 "two_distinct_primes"):
+        decl = env.get(name)
+        assert isinstance(decl, TheoremDecl)
+        # re-check the stored proof term against the stored statement
+        tc.check(decl.value, decl.type)
+
+
+def test_prime_definition_shape(primes_env):
+    """`Prime p` is `1 < p` and the divisor property, not a vacuous `True`."""
+    env, _ = primes_env
+    conv = Converter(env)
+    p = Const("p")
+    prime_p = to_de_brujin(_prime(p), [])
+    assert not conv.is_def_eq(prime_p, Const("True"))
+    expected = to_de_brujin(
+        _and(_lt(One, p),
+             npi("d", Nat,
+                 nimp(napp(nconst("dvd"), nvar("d"), p),
+                      _or(_eq(nvar("d"), One),
+                          _eq(nvar("d"), p))))),
+        [])
+    assert conv.is_def_eq(prime_p, expected)

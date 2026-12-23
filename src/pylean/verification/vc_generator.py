@@ -394,10 +394,11 @@ class _BodyTranslator:
         if isinstance(s, pyast.While):
             cond = _translate_expr(s.test, scope)
             body = self.translate_list(s.body, scope)
+            orelse = self.translate_list(s.orelse, scope)
             inv = self._while_invariant(s, scope)
             variant = self._while_variant(s, scope)
             return [While(cond, body, inv, variant,
-                          "line %d" % s.lineno)], scope
+                          "line %d" % s.lineno, orelse)], scope
         if isinstance(s, pyast.For):
             return self.translate_for(s, scope), scope
         if isinstance(s, pyast.Match):

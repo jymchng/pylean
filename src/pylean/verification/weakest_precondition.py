@@ -145,6 +145,26 @@ class Continue:
 
 
 @dataclass
+class Raise:
+    """An exception exit (``raise ValueError(...)``).
+
+    It ends the path: the wp of the continuation is ``False``, because nothing
+    after it runs (``_live_prefix`` drops the rest).  ``exception`` labels the
+    obligation the rule records - the path is never silently assumed away -
+    and ``exprs`` are the arguments, which are evaluated before the raise and
+    so still belong to the safety walk.
+
+    A branch that ends in a raise is an exceptional exit, not a normal one:
+    the ``if`` rule does not ask it to establish the postcondition (the
+    function does not return normally there), while the recorded obligation
+    is what keeps it from being treated as proved.
+    """
+
+    exception: str
+    exprs: List[Sym] = field(default_factory=list)
+
+
+@dataclass
 class Fail:                        # an unsupported construct
     reason: str
 
@@ -191,16 +211,61 @@ def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
 def _live_prefix(stmts: List) -> List:
     """The statements of one sequence that can execute.
 
-    A ``return`` leaves the function and ``assert False`` can never succeed,
-    so everything after either in the same block is unreachable.  Only one
-    written directly in the sequence counts: a return or a dead assert inside
-    an ``if`` branch does not prove the tail dead, because the other branch
-    may fall through.
+    A ``return`` leaves the function, a ``raise`` leaves it abnormally and
+    ``assert False`` can never succeed, so everything after them in the same
+    block is unreachable.  Only one written directly in the sequence counts:
+    a return, a raise or a dead assert inside an ``if`` branch does not prove
+    the tail dead, because the other branch may fall through.
     """
     for i, stmt in enumerate(stmts):
-        if isinstance(stmt, Return) or _is_dead_assert(stmt):
+        if isinstance(stmt, (Return, Raise)) or _is_dead_assert(stmt):
             return stmts[:i + 1]
     return stmts
+
+
+def _refuted(guard: Sym) -> Sym:
+    """A goal saying ``guard`` does not hold, in a shape a proof can read.
+
+    The linear discharger reasons about comparisons, not ``Not``, so the
+    negation of a comparison is written as the opposite comparison:
+    ``not (a < b)`` is ``b <= a`` and ``not (a <= b)`` is ``b < a``.  A
+    ``Not`` is unwrapped (double negation), and anything else stays
+    ``Not(guard)``.
+    """
+    if isinstance(guard, Lt):
+        return Le(guard.right, guard.left)
+    if isinstance(guard, Le):
+        return Lt(guard.right, guard.left)
+    if isinstance(guard, Not):
+        return guard.inner
+    return Not(guard)
+
+
+def _refute_exception_paths(obligations, mark: int, guard: Sym) -> None:
+    """Restate the exception obligations a raise-ending branch generated.
+
+    The branch is entered only when ``guard`` holds, so "this exception path
+    is not taken" is ``not guard``.  The Raise rule states it as ``False``
+    (always FAILED); with the branch's guard the discharger can VERIFY it when
+    the precondition refutes the guard, and it stays FAILED otherwise - the
+    raise is never silently dropped either way.
+    """
+    for i in range(mark, len(obligations)):
+        label, formula = obligations[i]
+        if label.startswith("exception path") and formula == BoolVal(False):
+            obligations[i] = (label, _refuted(guard))
+
+
+def _ends_with_raise(stmts: List) -> bool:
+    """True when every path of ``stmts`` ends in a raise.
+
+    After ``_live_prefix`` the only statement left at the end is the first
+    one that cannot fall through; a raise there means the sequence leaves the
+    function abnormally, so an ``if`` branch holding it has no normal exit to
+    establish the postcondition for.
+    """
+    live = _live_prefix(stmts)
+    return bool(live) and isinstance(live[-1], Raise)
 
 
 def _is_dead_assert(stmt) -> bool:
@@ -275,9 +340,21 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
 
     if isinstance(stmt, If):
         # Both branches must establish Q under their respective guards:
-        # conjoining the branch obligations never drops a branch.
+        # conjoining the branch obligations never drops a branch.  A branch
+        # that ends in a raise is the exception: it leaves the function
+        # abnormally, so the normal postcondition is vacuous there.  Its
+        # raise obligation (recorded by the Raise rule) is what keeps the
+        # path from being assumed away.
+        mark = len(obligations)
         then_wp = _wp_seq(stmt.then, Q, obligations, loop, post)
+        if _ends_with_raise(stmt.then):
+            then_wp = BoolVal(True)
+            _refute_exception_paths(obligations, mark, stmt.cond)
+        mark = len(obligations)
         else_wp = _wp_seq(stmt.orelse, Q, obligations, loop, post)
+        if _ends_with_raise(stmt.orelse):
+            else_wp = BoolVal(True)
+            _refute_exception_paths(obligations, mark, negate(stmt.cond))
         return simplify(And(Implies(stmt.cond, then_wp),
                             Implies(Not(stmt.cond), else_wp)))
 
@@ -407,6 +484,16 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         if post is None:
             post = Q
         return _bind_wp("__result__", stmt.value, post)
+
+    if isinstance(stmt, Raise):
+        # An exception exit ends the path: there is no continuation state to
+        # satisfy Q in.  The obligation states that the path is not proved -
+        # its formula is False - so a reachable raise is reported, never
+        # accepted.  The exception's name is in the label because that is what
+        # a reader has to act on.
+        obligations.append(("exception path (%s)" % stmt.exception,
+                            BoolVal(False)))
+        return BoolVal(False)
 
     if isinstance(stmt, Fail):
         # The reason is part of the obligation's name: a report that says only
@@ -577,6 +664,12 @@ def safety_obligations(stmts: List,
                     # so an unreachable division or subscript is no
                     # obligation.
                     return
+            elif isinstance(s, Raise):
+                # The arguments are evaluated before the exception leaves,
+                # so they are walked; the raise then stops the path.
+                for expr in s.exprs:
+                    _expr_safety(expr, guard, obligations)
+                return
             elif isinstance(s, Return):
                 _expr_safety(s.value, guard, obligations)
                 # Unreachable tail: nothing after a return in this sequence can

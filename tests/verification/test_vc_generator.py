@@ -28,7 +28,7 @@ from pylean.verification.semantics import (
     Var,
 )
 from pylean.verification.weakest_precondition import (
-    Assign, Assert, Break, Continue, Fail, If, Return, While,
+    Assign, Assert, Break, Continue, Fail, If, Raise, Return, While,
 )
 from pylean.verification import vc_generator as vc
 from pylean.verification.vc_generator import (
@@ -625,6 +625,59 @@ def raisey(x: int) -> int:
     raise ValueError("never executed")
 
 
+def raise_in_branch(x: int) -> int:
+    if x < 0:
+        raise ValueError("negative")
+    return x
+
+
+def raise_index(xs: int, i: int) -> int:
+    raise ValueError(xs[i])
+
+
+def bare_raise(x: int) -> int:
+    try:
+        x = x // 1
+    except ZeroDivisionError:
+        raise
+    return x
+
+
+def raise_from(x: int) -> int:
+    raise ValueError("bad") from None
+
+
+@contract
+@ensures(lambda x, result: result >= 0)
+def validate_then_use(x: int) -> int:
+    if x < 0:
+        raise ValueError("negative")
+    return x
+
+
+@contract
+@requires(lambda x: x >= 0)
+@ensures(lambda x, result: result >= 0)
+def validate_with_requires(x: int) -> int:
+    if x < 0:
+        raise ValueError("negative")
+    return x
+
+
+@contract
+@ensures(lambda result: result == 0)
+def always_raises(x: int) -> int:
+    raise ValueError("no")
+    return 0
+
+
+@contract
+@ensures(lambda result: result >= 0)
+def raise_then_division(n: int, d: int) -> int:
+    raise ValueError("no")
+    return n // d
+
+
 @contract
 def loop_sum(n: int) -> int:
     total = 0
@@ -1011,9 +1064,32 @@ class TestTranslateBody:
         with pytest.raises(ValueError, match="unsupported statement: Expr"):
             translate_body(documented, {"x": X})
 
-    def test_raise_statement_rejected(self):
-        with pytest.raises(ValueError, match="unsupported statement: Raise"):
-            translate_body(raisey, {"x": X})
+    def test_raise_statement_translates(self):
+        """`raise ValueError(...)` is a Raise that ends the path; the message
+        is a string with no symbolic content and is dropped."""
+        stmts, _ = translate_body(raisey, {"x": X})
+        assert stmts == [Raise("ValueError")]
+
+    def test_raise_in_branch_keeps_the_if_and_the_scope(self):
+        stmts, _ = translate_body(raise_in_branch, {"x": X})
+        assert stmts == [
+            If(Lt(X, IntVal(0)), [Raise("ValueError")], []),
+            Return(X),
+        ]
+
+    def test_raise_arguments_are_kept_for_the_safety_walk(self):
+        stmts, _ = translate_body(raise_index,
+                                 {"xs": Var("xs"), "i": Var("i")})
+        assert stmts == [Raise("ValueError",
+                               [S.ListElem("xs", Var("i"))])]
+
+    def test_bare_raise_rejected(self):
+        with pytest.raises(ValueError, match="a bare `raise`"):
+            translate_body(bare_raise, {"x": X})
+
+    def test_raise_from_rejected(self):
+        with pytest.raises(ValueError, match="`raise ... from ...`"):
+            translate_body(raise_from, {"x": X})
 
     def test_assert_statement_translates(self):
         """An assert becomes an Assert statement with the message name."""
@@ -1441,6 +1517,54 @@ class TestVerifyProgram:
         assert report.obligations[-1].kind == "postcondition"
         assert report.obligations[-1].status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()
+
+    def test_raise_in_a_branch_is_an_obligation_and_the_rest_verifies(self):
+        """The code after `if x < 0: raise` is proved under `x >= 0`, and the
+        exception path is reported as its own FAILED obligation - a raise is
+        never silently assumed away."""
+        report = verify_program(validate_then_use)
+        assert [o.kind for o in report.obligations] == [
+            "postcondition", "exception path (ValueError)"]
+        assert report.obligations[0].status == "VERIFIED"
+        assert report.obligations[1].status == "FAILED"
+
+    def test_a_raise_refuted_by_the_precondition_is_verified(self):
+        """`requires x >= 0` makes the raise branch unreachable: its exception
+        obligation is restated as `0 <= x` and discharged, so the report is
+        fully VERIFIED."""
+        report = verify_program(validate_with_requires)
+        assert [o.kind for o in report.obligations] == [
+            "postcondition", "exception path (ValueError)"]
+        assert all(o.status == "VERIFIED" for o in report.obligations)
+        assert report.verified is True
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_an_always_reached_raise_is_failed_and_the_tail_is_not_reported(
+            self):
+        """`raise` is the only exit and `return 0` after it is dead: there is
+        no obligation for the tail, and neither the postcondition nor the
+        exception path is VERIFIED."""
+        report = verify_program(always_raises)
+        assert [o.kind for o in report.obligations] == [
+            "postcondition", "exception path (ValueError)"]
+        assert all(o.status == "FAILED" for o in report.obligations)
+        assert report.verified is False
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_raise_stops_the_safety_walk(self):
+        """The division after an always-reached raise is unreachable, so no
+        division-safety obligation is generated for it."""
+        report = verify_program(raise_then_division)
+        assert [o.kind for o in report.obligations] == [
+            "postcondition", "exception path (ValueError)"]
+
+    def test_raise_arguments_are_still_walked_for_safety(self):
+        """`raise ValueError(xs[i])` evaluates `xs[i]` first: the index-bounds
+        obligation is generated even though the raise ends the path."""
+        report = verify_program(raise_index)
+        bounds = [o for o in report.obligations if o.kind == "index bounds"]
+        assert len(bounds) == 1
+        assert bounds[0].status == "FAILED"
 
     def test_conditional_expression_in_a_body_verifies(self):
         """Both branches deliver x, so the split conjunction is discharged."""

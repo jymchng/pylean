@@ -21,6 +21,12 @@ statement language, generates the obligations and discharges them:
 * obligations discharged by an optional external solver are
   ``UNVERIFIED (solver)`` -- never theorems;
 * everything else is ``FAILED``.
+
+The obligation list of a report is ordered rather than left in the order the
+rules ran: by source line when the obligation is attributed to one, then by
+kind in ``OBLIGATION_KIND_ORDER``, then by generation order (the sort is
+stable).  The same input therefore renders the same report twice, and a
+report diffs by line instead of by accident.
 """
 
 from __future__ import annotations
@@ -604,6 +610,95 @@ class VerificationReport:
 # the verifier
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# the obligation order
+# ---------------------------------------------------------------------------
+
+# The order a report lists its obligations in, by base kind.  It is part of the
+# output, so it is written down once: a diagnostic that explains why the rest
+# may be missing comes first, then a loop's obligations in the order a reader
+# checks them (the invariant holds on entry, the body preserves it, the variant
+# decreases, the exit establishes the postcondition), then the safety
+# obligations, and the postcondition last as the summary of the function.
+#
+# A kind not listed here sorts after every listed one, in generation order.
+OBLIGATION_KIND_ORDER = [
+    "unsupported construct",
+    "loop invariant initialization",
+    "loop invariant preservation",
+    "termination variant",
+    "loop exit",
+    "division safety",
+    "index bounds",
+    "postcondition",
+]
+
+
+def _kind_base(kind: str) -> str:
+    """The kind without its source-line attribution or reason.
+
+    ``"loop exit (line 7)"`` -> ``"loop exit"`` and
+    ``"unsupported construct: a closure"`` -> ``"unsupported construct"``.
+    """
+    base = kind
+    at = base.rfind(" (line ")
+    if at >= 0 and base.endswith(")"):
+        base = base[:at]
+    colon = base.find(": ")
+    if colon >= 0:
+        base = base[:colon]
+    return base
+
+
+def _kind_rank(kind: str) -> int:
+    """Position of ``kind`` in OBLIGATION_KIND_ORDER; unlisted kinds last."""
+    base = _kind_base(kind)
+    for i, known in enumerate(OBLIGATION_KIND_ORDER):
+        if base == known:
+            return i
+    return len(OBLIGATION_KIND_ORDER)
+
+
+def _kind_line(kind: str) -> int:
+    """The source line a kind is attributed to (``"... (line 7)"``), or -1."""
+    marker = "(line "
+    at = kind.rfind(marker)
+    if at < 0 or not kind.endswith(")"):
+        return -1
+    digits = kind[at + len(marker):-1]
+    if digits == "":
+        return -1
+    n = 0
+    for ch in digits:
+        if ch < "0" or ch > "9":
+            return -1
+        n = n * 10 + (ord(ch) - ord("0"))
+    return n
+
+
+def order_obligations(obligations: List[Obligation]) -> List[Obligation]:
+    """Sort obligations into the report's stable, source-ordered list.
+
+    The key is the source line when the kind carries one (ascending), then the
+    kind's rank in OBLIGATION_KIND_ORDER, and nothing else: Python's ``sorted``
+    is stable, so obligations the key cannot tell apart stay in the order the
+    wp walk and the rules generated them.  An obligation with no source line
+    (the postcondition, an unsupported construct) follows every attributed
+    one.
+
+    Without this the order is whatever the backwards wp walk happened to
+    append: an inner loop's obligations come before its enclosing loop's, so
+    the same program can read differently from the source.
+    """
+    def key(o: Obligation):
+        line = _kind_line(o.kind)
+        if line < 0:
+            return (1, 0, _kind_rank(o.kind))
+        return (0, line, _kind_rank(o.kind))
+
+    return sorted(obligations, key=key)
+
+
 def verify_program(f: Callable,
                    discharger: Optional[Callable[[Sym], str]] = None,
                    ) -> VerificationReport:
@@ -665,6 +760,7 @@ def verify_program(f: Callable,
         obligations.append(Obligation(label, formula, "FAILED"))
     main = simplify(Implies(pre, body_wp))
     obligations.append(Obligation("postcondition", main, "FAILED"))
+    obligations = order_obligations(obligations)
 
     report = VerificationReport(f.__name__, obligations)
     used_axioms: List[str] = []

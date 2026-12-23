@@ -62,8 +62,8 @@ def _roundtrip(expr):
 # The census this test was measured at: 79 declarations, 45 of which carry a
 # value (the theorem and def declarations).  Pinned so a stdlib change is
 # re-measured instead of silently shrinking what the round-trip covers.
-EXPECTED_DECLARATIONS = 79
-EXPECTED_TERMS = 124
+EXPECTED_DECLARATIONS = 83
+EXPECTED_TERMS = 132
 
 
 def test_every_stdlib_declaration_roundtrips(env):

@@ -24,6 +24,7 @@ from pylean.kernel import (
 )
 from pylean.interactive.pretty import (
     _binder_unused,
+    context_names,
     pretty,
     pretty_context,
     pretty_goal,
@@ -238,11 +239,32 @@ def test_pretty_goal_with_hypotheses():
     goal = Goal(ctx, _eq(Var(1), Var(1)), Meta(0), "goal")
     out = pretty_goal(goal)
     lines = out.split("\n")
-    # hypotheses are shown outermost first; h's type is lifted by push
+    # hypotheses are shown outermost first; h's type is lifted by push, so its
+    # #1 is the outer n, and every index now renders through the context's names
     assert lines[0] == "  n : Nat"
-    assert lines[1] == "  h : (Eq.{1} Nat #1 #1)"
+    assert lines[1] == "  h : (Eq.{1} Nat n n)"
     assert lines[2].strip() == "-" * 40
-    assert lines[3] == "  (Eq.{1} Nat #1 #1)"
+    assert lines[3] == "  (Eq.{1} Nat n n)"
+
+
+def test_pretty_goal_names_the_bound_variable():
+    """A goal under `n : Nat` prints `n`, not `#0`."""
+    ctx = LocalContext().push("n", NAT)
+    goal = Goal(ctx, _eq(Var(0), ZERO), Meta(0), "goal")
+    out = pretty_goal(goal)
+    assert "#0" not in out
+    assert out.split("\n")[-1] == "  (Eq.{1} Nat n Nat.zero)"
+
+
+def test_pretty_goal_disambiguates_a_shadowed_name():
+    """Two `n`s print distinctly: the innermost keeps `n` (the name a reader
+    resolves innermost-first), the outer one becomes `n#1`."""
+    ctx = LocalContext().push("n", NAT).push("n", NAT)
+    goal = Goal(ctx, _eq(Var(0), Var(1)), Meta(0), "goal")
+    names = context_names(ctx)
+    assert names == ["n#1", "n"]
+    out = pretty_goal(goal)
+    assert out.split("\n")[-1] == "  (Eq.{1} Nat n n#1)"
 
 
 def test_pretty_goal_hypotheses_outermost_first():

@@ -139,7 +139,13 @@ def test_a_failed_norm_num_names_the_goal_it_could_not_close(env):
         intro("n")
         result = norm_num_goal(state)
         assert not result
-        assert "Nat.sub" in result.goal, result.goal
+        # The goal is named through the context, not printed as #0: the
+        # reason a reader sees is `(Eq.{1} Nat (Nat.sub n (Nat.succ
+        # Nat.zero)) n)` under `n : Nat`.
+        assert "n : Nat" in result.goal, result.goal
+        assert "#0" not in result.goal, result.goal
+        assert "(Eq.{1} Nat (Nat.sub n (Nat.succ Nat.zero)) n)" in result.goal, \
+            result.goal
         assert state.goals, "the failed norm_num dropped the goal"
         assert metas.deref(state.goals[0].mvar) == state.goals[0].mvar, \
             "the failed norm_num assigned the goal metavariable"

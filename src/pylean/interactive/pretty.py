@@ -89,14 +89,44 @@ def pretty_context(ctx) -> str:
     return "\n".join(lines)
 
 
+def context_names(ctx) -> List[str]:
+    """The context's binder names, outermost first, shadowing disambiguated.
+
+    ``pretty`` resolves ``Var(i)`` through a list that is outermost first, so
+    this is that list for a ``LocalContext`` (which stores innermost first).
+    A name bound twice would render both binders the same way and the reader
+    could not tell which one a variable is; the innermost occurrence keeps the
+    plain name - it is the one a name resolves to, innermost-first, as in
+    ``cli/certificate.py`` - and the older ones become ``name#1``,
+    ``name#2``, ... in the same ``#`` spelling ``pretty`` already uses for an
+    index it cannot name.
+    """
+    decls = list(ctx)                       # innermost first
+    seen = {}
+    names = []
+    for d in decls:                         # innermost keeps the plain name
+        k = seen.get(d.name, 0)
+        if k == 0:
+            names.append(d.name)
+        else:
+            names.append(d.name + "#" + str(k))
+        seen[d.name] = k + 1
+    names.reverse()                         # outermost first for `pretty`
+    return names
+
+
 def pretty_goal(goal) -> str:
     lines = []
-    hyps = list(goal.ctx)
-    for d in reversed(hyps):
-        lines.append("  " + d.name + " : " + pretty(d.type))
-    if hyps:
+    decls = list(goal.ctx)                   # innermost first
+    names = context_names(decls)             # outermost first
+    for d in reversed(decls):                # print outermost first
+        # A stored type is already lifted for the whole context (h's type
+        # names the outer n as #1 because h itself is #0), so it is rendered
+        # with the same names as the goal.
+        lines.append("  " + d.name + " : " + pretty(d.type, names))
+    if decls:
         lines.append("  " + "-" * 40)
-    lines.append("  " + pretty(goal.ty))
+    lines.append("  " + pretty(goal.ty, names))
     return "\n".join(lines)
 
 

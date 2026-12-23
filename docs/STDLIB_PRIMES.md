@@ -202,6 +202,54 @@ stated. The remaining ingredients would be:
   `n = product of p ^ v_p(n)` would be an alternative, more computable
   formulation.
 
+## Strong recursion into any Sort
+
+`strong_ind` only eliminates into `Prop`. The Type-valued counterpart is
+`Nat.strong_rec`, derived from `Nat.rec` and a decision-carrying sum:
+
+```text
+Sumbool A B : Type
+  Sumbool.left  : A -> Sumbool A B
+  Sumbool.right : B -> Sumbool A B
+
+le_sum : (a b : Nat) -> Sumbool (a <= b) (Not (a <= b))
+eq_sum : (a b : Nat) -> Sumbool (a = b) (Not (a = b))
+
+Nat.strong_rec :
+  (motive : Nat -> Sort u) ->
+  (step : (n : Nat) -> ((m : Nat) -> m < n -> motive m) -> motive n) ->
+  (n : Nat) -> motive n
+```
+
+`le_sum` and `eq_sum` are *definitions*, not theorems, so the kernel can
+compute them on numerals; `eq_sum a a` computes to `left (Eq.refl a)`.
+`Nat.strong_rec_aux n m (h : m <= n)` recurses structurally on `n`: at
+`succ k` it decides with `eq_sum m (succ k)` whether `m = succ k` (then
+`step` is applied to the hypothesis restricted to `j < succ k`) or, via
+`le_sum m k`, whether `m <= k` (then it recurses at `k`). Termination is
+by construction -- the recursive call is on the predecessor `k` and the
+step only receives a hypothesis for strictly smaller arguments -- so no
+general fixpoint is introduced. The computation rule holds by
+definitional equality: `strong_rec 3` reduces to `step 3` with the
+hypothesis restricted to `m < 3` (checked in
+`tests/kernel/test_strong_rec.py`).
+
+### What is still missing for `factor`
+
+A computable `factor : Nat -> List Nat` is not yet in the library. With
+`Nat.strong_rec` the non-structural recursion itself is available, but the
+step still needs computable decision procedures and their specifications:
+
+- `dvd` as data: a `Sumbool (dvd d m) (Not (dvd d m))` decision (a
+  bounded search for the cofactor, in the style of `le_sum`/`eq_sum`);
+- a least-divisor function with the proofs `1 < d` and `d | m`;
+- a cofactor function with `m = d * k`;
+- from those, `k < n` (needed to call the hypothesis at the proper
+  divisor), then `factor n` by `Nat.strong_rec`, and the specification
+  `product (factor n) = n` with all entries prime.
+
+`Nat.strong_rec` removes the recursion obstacle; the remaining work is the
+computable divisibility decision and its correctness lemmas.
 ## Lists of prime factors
 
 ```text
@@ -403,6 +451,77 @@ therefore need:
   list library and a cancellation argument for equal prime factors.
 - Alternatively a **prime-exponent function** `v_p(n)` with
   `n = product p ^ v_p(n)`, which needs division by primes.
+## Computable factorisation
+
+`src/pylean/stdlib/primes.py` also defines computable helpers over a small
+two-constructor type `Bit` (the stdlib's `Bool` is declared with an extra
+argument on each constructor, so `Bit` is used as the decision result):
+
+| Name | Meaning |
+| --- | --- |
+| `eq_bit`, `le_bit`, `lt_bit` | decidable equality / order, as `Bit` |
+| `and_bit`, `or_bit` | `Bit` connectives |
+| `search_mul m d bound` | is there `k <= bound` with `m = d * k`? |
+| `dvd_bit m d` | `search_mul m d m` |
+| `least_from m fuel d` | least divisor of `m` in `[d, d + fuel)` |
+| `least_div m` | `least_from m m 2` |
+| `cofactor_aux` / `cofactor m d` | least `k` with `m = d * k` |
+| `factor_fuel fuel m` | trial division, with explicit fuel |
+| `factor n` | `factor_fuel n n` |
+
+### What is proved
+
+Only the concrete computations are kernel-checked (in
+`tests/stdlib/test_primes.py`):
+
+```text
+factor 12 = [2, 2, 3]     factor 7 = [7]     factor 1 = []
+product (factor 12) = 12
+```
+
+There is no general specification theorem yet. `factor` and all helpers are
+axiom-free (`env.transitive_axioms(name) == []`).
+
+### What remains (exact gap)
+
+The general statement
+
+```text
+forall n, 1 < n -> product (factor n) = n /\ all_prime (factor n)
+```
+
+is not proved. It needs, for each helper, its correctness lemma:
+
+- `eq_bit a b = Bit.one -> a = b` (and the corresponding negative case),
+- `le_bit a b = Bit.one -> a <= b`,
+- `dvd_bit m d = Bit.one -> dvd d m`,
+- `1 < m -> 1 < least_div m /\ dvd (least_div m) m` (and the least-divisor
+  minimality, which makes it prime),
+- `dvd d m -> m = d * cofactor m d`,
+
+and then an induction on the fuel showing that `factor_fuel` never runs out
+and multiplies back to `m`. Each of these is an induction over the same
+`Nat.rec` scans as the definitions; none is done yet.
+
+`Nat.strong_rec` (PR #113) is not on `main`, so `factor` uses an explicit
+fuel argument. The kernel's reducer has no sharing, so `factor_fuel` forces
+the divisor and the cofactor to numerals before the recursive call;
+otherwise the unevaluated argument would be recomputed at every occurrence
+and `factor 12` would exceed the default reduction fuel.
+
+
+### Specifications proved so far
+
+- `is_one : Bit -> Prop` and `bit_cases : forall x, x = Bit.one \/ x = Bit.zero`
+- `bit_zero_ne_one : Not (Bit.zero = Bit.one)`
+- `eq_bit_true : forall a b, eq_bit a b = Bit.one -> a = b` (double induction)
+
+Still unproved: `le_bit_true`, `dvd_bit_true`, the least-divisor
+minimality (`1 < least_div m`, `least_div m | m`, and no smaller divisor),
+the cofactor equation `m = d * cofactor m d` with `cofactor m d < m`, and
+the fuel induction giving `product (factor_fuel f n) = n` and
+`all_prime (factor n)` for `1 < n` when `f >= n`. These are inductions over
+the same `Nat.rec` scans as the definitions.
 
 ## Axiom footprint
 

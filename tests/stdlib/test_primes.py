@@ -150,6 +150,26 @@ def _num(n):
     return term
 
 
+def test_concrete_factorisation_of_twelve(primes_env):
+    """The Factors witness is usable: 12 = 2 * 2 * 3, kernel-checked."""
+    env, _ = primes_env
+    tc = TypeChecker(env)
+    factors = lambda x: App(Const("Factors"), x)  # noqa: E731
+    fmul = lambda p, m, hp, hf: app_n(  # noqa: E731
+        Const("Factors.mul"), [p, m, hp, hf])
+    # 12 = 2 * (2 * 3)
+    three = fmul(_num(3), _num(1), Const("prime_three"),
+                 Const("Factors.one"))
+    six = fmul(_num(2), _num(3), Const("prime_two"), three)
+    twelve = fmul(_num(2), _num(6), Const("prime_two"), six)
+    tc.check(twelve, factors(_num(12)))
+    # and the same proof really is a product of primes, hence non-zero
+    tc.check(app_n(Const("factors_ne_zero"), [_num(12), twelve]),
+             App(Const("Not"),
+                 App(App(App(Const("Eq", (level_one(),)), Const("Nat")),
+                     _num(12)), Const("Nat.zero"))))
+
+
 def _nat_list(xs):
     U = (level_one(),)
     term = App(Const("List.nil", U), Const("Nat"))

@@ -47,6 +47,12 @@ development needs on top of that:
 - **Primality**: `prime_gt_one`, `prime_dvd_cases`, `prime_ne_zero`,
   `prime_ne_one`.
 - **Factorial**: `fact_pos`, `fact_gt_one`.
+- **Subtraction and cancellation** (added for Euclid's lemma):
+  `sub_eq_of_add` (`a = b + c` gives `sub a b = c`), `mul_le_mono`,
+  `add_le_cancel_left`, `mul_le_cancel_left`, `dvd_sub`
+  (`a | x`, `a | y`, `y <= x` give `a | x - y`) and `lt_add_of_pos`.
+- **Least witness**: `least_search`, the minimal-witness variant of
+  `bounded_search` (`Exists k, k <= bound /\ P k /\ all smaller k fail`).
 
 ## Strong induction
 
@@ -123,6 +129,75 @@ decision procedures:
    Exists p, Exists q, Prime p /\ Prime q /\ p <> q
    ```
    take a prime `p` (from `exists_prime_gt 0`) and a prime `q > p`.
+
+## Euclid's lemma
+
+```text
+euclid_lemma : forall p a b,
+  Prime p -> p | a * b -> Or (p | a) (p | b)
+
+prime_dvd_square     : forall p a, Prime p -> p | a * a -> p | a
+prime_dvd_mul_primes : forall p q r,
+  Prime p -> Prime q -> Prime r -> p | q * r -> Or (p = q) (p = r)
+```
+
+### Proof shape
+
+The standard proofs need either Bezout's identity (a gcd with
+coefficients, which needs signed integers or a division algorithm) or a
+minimal-counterexample descent. This development uses a **constructive
+descent on the least positive multiple**, which needs neither excluded
+middle nor signed coefficients:
+
+1. Assume `p` is prime and `p | a * b`; if `a = 0` the left disjunct is
+   immediate, so assume `a <> 0`.
+2. Use `least_search` (the least-witness variant of `bounded_search`)
+   on `P k := 0 < k /\ p | a * k`, bounded by `p`: `p` itself is a
+   witness (`p | a * p`). This gives the least positive `m` with
+   `p | a * m`, together with its minimality.
+3. By `strong_ind`, show `m | j` for **every** `j` with `p | a * j`:
+   - if `j < m`, minimality gives a contradiction;
+   - if `m <= j`, write `j = m + d`. Then
+     `a * j = a * m + a * d`, and since `p` divides both `a * j` and
+     `a * m`, `dvd_sub` gives `p | a * d`. The induction hypothesis on
+     `d < j` gives `m | d`, hence `m | m + d = j`.
+   `dvd_sub` is where the subtraction toolkit (`sub_eq_of_add`,
+   `mul_le_cancel_left`, `add_le_cancel_left`) is used.
+4. In particular `m | p` (because `p | a * p`) and `m | b` (because
+   `p | a * b`). Since `p` is prime, `m | p` gives `m = 1` or `m = p`.
+   `m = 1` means `p | a * 1 = a`, contradicting the assumption, so
+   `m = p` and therefore `p | b`.
+
+Every case split is decided by a proof (`eq_dec`, `le_total`,
+`dvd_dec`); the kernel has no excluded middle and no general fixpoint, so
+the descent is expressed with `Nat.rec`/`strong_ind` only.
+
+### Corollaries
+
+- `prime_dvd_square`: apply the lemma to `a` and `a`, then both
+  disjuncts are `p | a`.
+- `prime_dvd_mul_primes`: apply the lemma to `q * r`; a prime dividing a
+  prime is equal to it (`prime_dvd_cases`), using `prime_ne_one`.
+
+### What unique factorisation would need next
+
+Euclid's lemma is the key step, but unique factorisation is not yet
+stated. The remaining ingredients would be:
+
+- **Existence of a factorisation**: every `n > 1` is a product of primes.
+  Structural induction using `exists_prime_dvd` and `dvd_dec`/division
+  (the quotient `n / p` needs the division algorithm or a bounded search
+  plus `sub_eq_of_add`).
+- **A representation of factorisations**: a list or multiset of primes,
+  with a product function, and a `count`/multiplicity function. The list
+  library (`pylean.stdlib.lists`) is the natural home for this.
+- **Uniqueness**: induction over the list of primes using
+  `prime_dvd_mul_primes` to match each prime on both sides, plus
+  cancellation of equal factors. This is the step Euclid's lemma
+  unlocks.
+- A prime-exponent function `v_p(n)` and the statement
+  `n = product of p ^ v_p(n)` would be an alternative, more computable
+  formulation.
 
 ## Axiom footprint
 

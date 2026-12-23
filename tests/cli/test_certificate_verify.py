@@ -324,3 +324,89 @@ def test_terms_round_trip_through_the_text_rendering():
         for term in (decl.type, decl.value):
             text = term.to_string()
             assert parse_term(text).to_string() == text, decl.name
+
+
+# ---------------------------------------------------------------------------
+# several documents, or a directory
+# ---------------------------------------------------------------------------
+
+def _copy(path, tmp_path, name):
+    import shutil
+    out = tmp_path / name
+    shutil.copy(path, out)
+    return str(out)
+
+
+def test_several_certificates_are_each_verified(certificate, tmp_path, capsys):
+    """Two documents, one per path: both verified, exit 0, one summary."""
+    second = _copy(certificate, tmp_path, "second.json")
+    assert main(["certificate-verify", str(certificate), second]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.count("result: VERIFIED") == 2
+    assert captured.out.count("== ") == 2
+    assert "SUMMARY: 2 certificate(s): 2 verified, 0 rejected" in captured.err
+
+
+def test_a_directory_is_expanded_recursively_and_sorted(certificate, tmp_path,
+                                                       capsys):
+    """A directory argument becomes its sorted, recursive *.json documents."""
+    sub = tmp_path / "certs" / "sub"
+    sub.mkdir(parents=True)
+    import shutil
+    shutil.copy(certificate, sub / "b.json")
+    shutil.copy(certificate, tmp_path / "certs" / "a.json")
+    assert main(["certificate-verify", str(tmp_path / "certs")]) == 0
+    out = capsys.readouterr().out
+    assert out.index("a.json") < out.index("b.json")
+    assert out.count("result: VERIFIED") == 2
+
+
+def test_a_rejected_document_does_not_stop_the_others(certificate, tmp_path,
+                                                      capsys):
+    """Every document is attempted, and any rejection fails the run."""
+    good = _copy(certificate, tmp_path, "good.json")
+    bad = _tampered(certificate, tmp_path, proof_term="Nat.zero")
+    assert main(["certificate-verify", str(bad), good]) == 1
+    captured = capsys.readouterr()
+    assert "result: REJECTED" in captured.out
+    assert "result: VERIFIED" in captured.out
+    assert "SUMMARY: 2 certificate(s): 1 verified, 1 rejected" in captured.err
+
+
+def test_several_certificates_json_emits_one_document_each(certificate,
+                                                          tmp_path, capsys):
+    """--json stays one document per certificate on stdout."""
+    import json
+    second = _copy(certificate, tmp_path, "second.json")
+    assert main(["certificate-verify", str(certificate), second,
+                 "--json"]) == 0
+    captured = capsys.readouterr()
+    decoder = json.JSONDecoder()
+    docs, i = [], 0
+    while i < len(captured.out):
+        while i < len(captured.out) and captured.out[i].isspace():
+            i += 1
+        if i >= len(captured.out):
+            break
+        doc, i = decoder.raw_decode(captured.out, i)
+        docs.append(doc)
+    assert len(docs) == 2
+    assert all(d["ok"] for d in docs)
+    assert "SUMMARY: 2 certificate(s): 2 verified, 0 rejected" in captured.err
+
+
+def test_emit_with_several_files_is_a_usage_error(certificate, tmp_path):
+    """--emit writes one document, so it takes no certificate files."""
+    second = _copy(certificate, tmp_path, "second.json")
+    with pytest.raises(SystemExit) as exc:
+        main(["certificate-verify", str(certificate), second,
+              "--emit", "add_zero"])
+    assert exc.value.code == 2
+
+
+def test_a_single_certificate_prints_no_summary(certificate, capsys):
+    """One document keeps the output it had before the summary existed."""
+    assert main(["certificate-verify", str(certificate)]) == 0
+    captured = capsys.readouterr()
+    assert "SUMMARY:" not in captured.err
+    assert "== " not in captured.out

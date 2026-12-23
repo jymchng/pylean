@@ -16,6 +16,21 @@ def _nat(env):
                              level_one())
 
 
+def _maybe(env):
+    """A real type-parameterised container,  Maybe : Type -> Type.
+
+    Declared here rather than borrowed from the standard library so a nested
+    occurrence is spelled `Maybe T` against a genuine inductive, in a test
+    that stays self-contained.
+    """
+    u = level_one()
+    A = Sort(u)
+    none = Pi("A", A, App(Const("Maybe"), Var(0)))
+    some = Pi("A", A, Pi("a", Var(0), App(Const("Maybe"), Var(1))))
+    return declare_inductive(env, "Maybe", (), [("A", A)], [],
+                            [("Maybe.none", none), ("Maybe.some", some)], u)
+
+
 def test_nat_declaration():
     env = Environment()
     decl = _nat(env)
@@ -40,35 +55,55 @@ def test_duplicate_inductive_rejected():
 
 
 def test_negative_occurrence_rejected():
+    """An occurrence in the *domain* of a function-typed field is negative.
+
+    `Bad.mk : (Bad -> Nat) -> Bad` stores one function whose *domain* is the
+    inductive, which would let a proof build a non-well-founded value, so the
+    kernel rejects it by message.
+    """
     env = Environment()
     _nat(env)
     Nat = Const("Nat")
-    bad = Pi("f", Pi("x", Nat, Nat), Nat)
-    with pytest.raises(KernelError):
+    bad = Pi("f", Pi("x", Const("Bad"), Nat), Const("Bad"))
+    with pytest.raises(PositiveOccurrenceError) as excinfo:
         declare_inductive(env, "Bad", (), [], [], [("Bad.mk", bad)],
                           level_one())
+    assert str(excinfo.value) == (
+        "constructor Bad.mk: recursive occurrence of Bad in field 'f' is "
+        "not strictly positive")
 
 
 def test_nested_occurrence_rejected():
+    """An occurrence inside another type constructor's argument is nested.
+
+    `Nested.mk : Maybe Nested -> Nested` is the `Ind T := mk (List T)` shape:
+    the recursive occurrence is not the head of the field, and a container
+    that stores its argument (positively) would still let the recursion slip
+    through a type the kernel does not inspect, so it is rejected by message.
+    """
     env = Environment()
-    _nat(env)
-    Nat = Const("Nat")
-    # a declared "container" type constructor, kept as an axiom so the
-    # test is self-contained:  Box : Type -> Type
-    from pylean.kernel import AxiomDecl
-    env.add(AxiomDecl("Box", (),
-                      Pi("A", Sort(level_one()), Sort(level_one())),
-                      "container axiom"))
-    succ = Pi("n", Nat, Const("N2"))
-    declare_inductive(env, "N2", (), [], [],
-                      [("N2.zero", Const("N2")),
-                       ("N2.succ", succ)], level_one())
-    # field type: Box Bad2 -- the inductive occurs NESTED inside another
-    # type constructor's argument; strictly-positive check must reject it
-    ctor = Pi("xs", App(Const("Box"), Const("Bad2")), Const("Bad2"))
-    with pytest.raises(KernelError):
-        declare_inductive(env, "Bad2", (), [], [],
-                          [("Bad2.mk", ctor)], level_one())
+    _maybe(env)
+    ctor = Pi("m", App(Const("Maybe"), Const("Nested")), Const("Nested"))
+    with pytest.raises(PositiveOccurrenceError) as excinfo:
+        declare_inductive(env, "Nested", (), [], [],
+                          [("Nested.mk", ctor)], level_one())
+    assert str(excinfo.value) == (
+        "constructor Nested.mk: recursive occurrence of Nested in field 'm' "
+        "is not strictly positive")
+
+
+def test_positive_recursive_field_accepted():
+    """A direct recursive argument is the strictly-positive case.
+
+    `Tree.node : Tree -> Tree` stores the inductive itself, not inside a
+    function domain or another constructor, so the declaration is accepted and
+    its recursor exists.
+    """
+    env = Environment()
+    tree = Pi("t", Const("Tree"), Const("Tree"))
+    declare_inductive(env, "Tree", (), [], [], [("Tree.node", tree)],
+                      level_one())
+    assert env.has("Tree.rec")
 
 
 def test_positive_function_field_accepted():

@@ -252,6 +252,30 @@ language, not kernel terms:
    `FAILED`. Everything else is `FAILED`, and
    `VerificationReport.render()` never claims more than was proved.
 
+### Obligation kinds
+
+Every obligation has one base kind, and `OBLIGATION_KINDS`
+(`verification/vc_generator.py`) is the canonical list of them. This table is
+the one place they are described together; `tests/verification/test_obligation_kinds.py`
+fails when the table and the list disagree, so a new kind cannot land
+undocumented.
+
+| obligation kind | what it states | pinned by | `VERIFIED` automatically? |
+| --- | --- | --- | --- |
+| `unsupported construct` | a contract or statement the translator has no rule for; the formula is `False`, recorded at the body entry so the gap is an obligation rather than a silent pass | `tests/verification/test_wp.py::TestWpSimpleStatements::test_augassign_unmodelled_operator_is_an_unsupported_obligation` | no - the formula is `False` by construction |
+| `loop invariant initialization` | the loop invariant holds on entry, under the function precondition (the prefix before the loop is pushed through it) | `tests/verification/test_wp.py::TestWpWhile::test_invariant_initialization_is_pushed_through_the_prefix` | yes, when the formula is in the kernel-checked fragment |
+| `loop invariant preservation` | one loop iteration preserves the invariant: it holds after the body, given the invariant and the loop condition | `tests/verification/test_wp.py::TestWpWhile::test_invariant_preservation_obligation` | yes, same fragment |
+| `termination variant` | the variant stays non-negative and strictly decreases on each iteration (the post-body value is computed symbolically) | `tests/verification/test_wp.py::TestWpWhile::test_variant_obligation_uses_the_post_body_value` | yes, same fragment |
+| `loop exit` | when the loop exits, the invariant and the negated condition establish the postcondition | `tests/verification/test_wp.py::TestWpWhile::test_exit_obligation_uses_the_invariant` | yes, same fragment |
+| `division safety` | the divisor of a `//` or `%` is non-zero wherever it executes | `tests/verification/test_wp.py::TestSafetyObligations::test_floordiv_by_variable_needs_nonzero_guard` | yes, when the guard is in the fragment |
+| `index bounds` | a subscript index satisfies `0 <= i < len(xs)` wherever it executes | `tests/verification/test_wp.py::TestSafetyObligations::test_index_bounds_obligation` | yes, when the bounds are in the fragment |
+| `postcondition` | `@requires` implies the `@ensures` (and any function-level `@invariant`) at every return | `tests/verification/test_wp.py::TestWpSimpleStatements::test_empty_statement_list_returns_postcondition` | yes, when the formula is in the fragment |
+
+"Kernel-checked fragment" is `discharge.default_discharger`'s: constant
+arithmetic and linear `Nat` identities. Anything outside it stays `FAILED` (or
+`UNVERIFIED (solver: ...)` through `solver_discharger`), and a kind that can
+sometimes be verified is listed as such rather than as always provable.
+
 ## Solvers and the trust policy
 
 `solvers/` is a registry of optional backends (`z3`, `sympy`). Their

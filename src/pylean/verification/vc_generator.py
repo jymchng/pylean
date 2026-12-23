@@ -391,9 +391,76 @@ class _BodyTranslator:
                           "line %d" % s.lineno)], scope
         if isinstance(s, pyast.For):
             return self.translate_for(s, scope), scope
+        if isinstance(s, pyast.Match):
+            return self.translate_match(s, scope), scope
         if isinstance(s, (pyast.Import, pyast.ImportFrom, pyast.Pass)):
             return [], scope
         raise ValueError("unsupported statement: " + type(s).__name__)
+
+    def translate_match(self, s: pyast.Match, scope: Dict[str, Sym]) -> List:
+        """Translate a `match` over literal/wildcard cases into `if`/`elif`.
+
+        `match x: case 0: A; case _: B` is `if x == 0: A else: B`, so the
+        existing `If` rule - both branches under their guards, never one
+        standing in for the other - decides it.  A wildcard is the final
+        `else`; with no wildcard the chain ends in an empty `else`, which is
+        Python's fall-through: the path where no case matched still has to
+        establish the postcondition, so it is constrained like any other,
+        not dropped.
+
+        Cases are read last to first and wrapped, which builds the chain in
+        source order.  A case's guard is the pattern's equality conjoined
+        with its `if` guard.  Patterns the semantics cannot decide (capture,
+        class, sequence, or-patterns, a non-literal value) refuse by name
+        rather than being guessed at.
+        """
+        subject = _translate_expr(s.subject, scope)
+        chain: List = []
+        for case in reversed(s.cases):
+            # The pattern is decided before the body is translated: a
+            # capture pattern would otherwise fail on the first use of the
+            # name it binds, with a message about an unknown identifier
+            # instead of the pattern this slice does not model.
+            guard = self._pattern_guard(case.pattern, subject)
+            if case.guard is not None:
+                extra = _translate_expr(case.guard, scope)
+                guard = extra if guard is None else And(guard, extra)
+            body = self.translate_list(case.body, scope)
+            if guard is None:
+                # A wildcard matches everything: the cases after it are
+                # unreachable, exactly as in Python.
+                chain = body
+            else:
+                chain = [If(guard, body, chain)]
+        return chain
+
+    def _pattern_guard(self, p: pyast.pattern,
+                       subject: Sym) -> Optional[Sym]:
+        """The condition a pattern matches on, or None for a wildcard."""
+        if isinstance(p, pyast.MatchValue):
+            v = p.value
+            if isinstance(v, pyast.Constant):
+                if isinstance(v.value, bool):
+                    return Eq(subject, BoolVal(v.value))
+                if isinstance(v.value, int):
+                    return Eq(subject, IntVal(v.value))
+            raise ValueError("unsupported match value pattern")
+        if isinstance(p, pyast.MatchSingleton):
+            if isinstance(p.value, bool):
+                return Eq(subject, BoolVal(p.value))
+            raise ValueError("unsupported match pattern: singleton "
+                             + repr(p.value))
+        if isinstance(p, pyast.MatchAs):
+            if p.pattern is None and p.name is None:
+                return None
+            raise ValueError("unsupported match pattern: capture pattern")
+        if isinstance(p, pyast.MatchClass):
+            raise ValueError("unsupported match pattern: class pattern")
+        if isinstance(p, pyast.MatchSequence):
+            raise ValueError("unsupported match pattern: sequence pattern")
+        if isinstance(p, pyast.MatchOr):
+            raise ValueError("unsupported match pattern: or pattern")
+        raise ValueError("unsupported match pattern: " + type(p).__name__)
 
     def _latest(self, name: str, scope: Dict[str, Sym]) -> str:
         sym = scope.get(name)
@@ -626,15 +693,12 @@ class VerificationReport:
 # the obligation order
 # ---------------------------------------------------------------------------
 
-# The order a report lists its obligations in, by base kind.  It is part of the
-# output, so it is written down once: a diagnostic that explains why the rest
-# may be missing comes first, then a loop's obligations in the order a reader
-# checks them (the invariant holds on entry, the body preserves it, the variant
-# decreases, the exit establishes the postcondition), then the safety
-# obligations, and the postcondition last as the summary of the function.
-#
-# A kind not listed here sorts after every listed one, in generation order.
-OBLIGATION_KIND_ORDER = [
+# Every base kind of obligation the verifier can produce, as _kind_base()
+# spells it: the kind without its source-line attribution or reason.  It is the
+# list docs/DESIGN.md's obligation table must cover exactly, and
+# tests/verification/test_obligation_kinds.py checks the two against each
+# other, so a new kind cannot land undocumented.
+OBLIGATION_KINDS = [
     "unsupported construct",
     "loop invariant initialization",
     "loop invariant preservation",
@@ -644,6 +708,16 @@ OBLIGATION_KIND_ORDER = [
     "index bounds",
     "postcondition",
 ]
+
+# The order a report lists its obligations in, by base kind.  It is part of the
+# output, so it is written down once: a diagnostic that explains why the rest
+# may be missing comes first, then a loop's obligations in the order a reader
+# checks them (the invariant holds on entry, the body preserves it, the variant
+# decreases, the exit establishes the postcondition), then the safety
+# obligations, and the postcondition last as the summary of the function.
+#
+# A kind not listed here sorts after every listed one, in generation order.
+OBLIGATION_KIND_ORDER = list(OBLIGATION_KINDS)
 
 
 def _kind_base(kind: str) -> str:

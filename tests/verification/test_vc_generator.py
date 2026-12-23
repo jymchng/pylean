@@ -479,6 +479,60 @@ def for_range_continue(n: int) -> int:
     return total
 
 
+def match_plain(x: int) -> int:
+    y = 0
+    match x:
+        case 0:
+            y = 1
+        case 1:
+            y = 2
+    return y
+
+
+def match_bool_plain(b: bool) -> int:
+    y = 0
+    match b:
+        case True:
+            y = 1
+        case False:
+            y = 2
+    return y
+
+
+def match_capture(x: int) -> int:
+    match x:
+        case other:
+            return other
+    return x
+
+
+def match_class(x: int) -> int:
+    match x:
+        case int():
+            return 1
+    return x
+
+
+@contract
+@ensures(lambda x, result: result >= 0)
+def match_verified(x: int) -> int:
+    match x:
+        case 0:
+            return 1
+        case _:
+            return 2
+
+
+@contract
+@ensures(lambda x, result: result == 0)
+def match_failed(x: int) -> int:
+    match x:
+        case 0:
+            return 0
+        case _:
+            return 1
+
+
 def documented(x: int) -> int:
     """A docstring is an Expr statement, which the translator rejects."""
     return x
@@ -1849,3 +1903,61 @@ class TestReturnInsideLoop:
                     if o.kind.startswith("loop invariant preservation")]
         assert len(preserve) == 1
         assert preserve[0].status == "VERIFIED"
+
+
+# ---------------------------------------------------------------------------
+# match statements
+# ---------------------------------------------------------------------------
+
+class TestMatchTranslation:
+    def test_literal_cases_become_a_guarded_if_chain(self):
+        """`match x: case 0: .. case 1: ..` is `if x == 0: .. elif x == 1: ..`,
+        with no wildcard so the chain ends in the empty fall-through else."""
+        stmts, _ = translate_body(match_plain, {"x": X})
+        assert stmts == [
+            Assign("y!1", IntVal(0)),
+            If(Eq(X, IntVal(0)),
+               [Assign("y!3", IntVal(1))],
+               [If(Eq(X, IntVal(1)), [Assign("y!2", IntVal(2))], [])]),
+            Return(Var("y!1")),
+        ]
+
+    def test_bool_cases_use_bool_literal_guards(self):
+        """`case True:` is a singleton pattern, not a value one, and still
+        becomes an equality guard."""
+        stmts, _ = translate_body(match_bool_plain, {"b": Var("b")})
+        assert stmts[1] == If(
+            Eq(Var("b"), BoolVal(True)),
+            [Assign("y!3", IntVal(1))],
+            [If(Eq(Var("b"), BoolVal(False)), [Assign("y!2", IntVal(2))], [])])
+
+    def test_non_exhaustive_match_keeps_the_fallthrough_path(self):
+        """No wildcard: the innermost else is empty, which wp still has to
+        prove the postcondition over - Python simply falls through."""
+        stmts, _ = translate_body(match_plain, {"x": X})
+        assert stmts[1].orelse[0].orelse == []
+
+    def test_capture_pattern_refused_by_name(self):
+        with pytest.raises(ValueError, match="capture pattern"):
+            translate_body(match_capture, {"x": X})
+
+    def test_class_pattern_refused_by_name(self):
+        with pytest.raises(ValueError, match="class pattern"):
+            translate_body(match_class, {"x": X})
+
+
+class TestMatchVerification:
+    def test_verified_when_every_case_establishes_the_postcondition(self):
+        report = verify_program(match_verified)
+        assert report.verified is True
+        assert report.partially_verified is False
+        assert all(o.status == "VERIFIED" for o in report.obligations)
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_failed_when_a_case_breaks_the_postcondition(self):
+        """The wildcard returns 1 where the postcondition asks for 0: the
+        chain keeps that branch, so the obligation is FAILED."""
+        report = verify_program(match_failed)
+        assert report.verified is False
+        assert report.obligations[-1].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()

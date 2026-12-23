@@ -483,8 +483,18 @@ def _variant_after(body: List, variant: Sym):
     return subst(variant, rename), facts
 
 
-def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
-    """Collect division-by-zero and index-bounds obligations."""
+def safety_obligations(stmts: List,
+                       assumed: Optional[Sym] = None) -> List[Tuple[str, Sym]]:
+    """Collect division-by-zero and index-bounds obligations.
+
+    ``assumed`` is the function's precondition: an entry fact the calculus
+    already assumes everywhere else, so a `@requires(0 <= i)` makes `a[i]`
+    safe without repeating the bound at the guard. It is only the *entry*
+    guard - the walk still updates it as it goes (a branch condition, a
+    loop invariant, the left operand of `and`), and an assignment rebinds the
+    name to a fresh SSA variable, so a fact about the old value can never be
+    read as a fact about the new one.
+    """
     obligations: List[Tuple[str, Sym]] = []
 
     def walk(stmts, guard: Sym):
@@ -527,7 +537,7 @@ def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
                 # execute, so it gets no obligation either.
                 return
 
-    walk(stmts, BoolVal(True))
+    walk(stmts, assumed if assumed is not None else BoolVal(True))
     return obligations
 
 

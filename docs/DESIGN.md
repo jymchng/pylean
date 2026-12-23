@@ -237,7 +237,14 @@ language, not kernel terms:
 3. **Weakest precondition** (`verification/weakest_precondition.py`)
    computes `wp(stmt, Q)`. Loops require an explicit invariant; total
    correctness additionally requires a variant. Safety obligations are
-   generated for division by zero and list bounds.
+   generated for division by zero and list bounds, stated under the
+   function's `@requires`: the precondition is an entry fact the calculus
+   already assumes, so `@requires(0 <= i)` makes `a[i]` safe without
+   repeating the bound at the guard. It is only the entry fact -- the safety
+   walk keeps updating its guard as it goes (a branch condition, a loop
+   invariant, the left operand of a short-circuit `and`), and an assignment
+   rebinds the name to a fresh SSA variable, so a fact about the old value is
+   never read as a fact about the new one.
 4. **Discharge** (`verification/discharge.py`) tries, in order:
    constant evaluation, kernel-backed linear `Nat` reasoning, then
    optional external solvers.

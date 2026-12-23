@@ -193,3 +193,64 @@ class TestIfAndAssertConditions:
         reversed_ = verify_program(assert_reversed)
         assert [o.status for o in reversed_.obligations
                 if o.kind == "index bounds"] == ["FAILED"]
+
+
+# ---------------------------------------------------------------------------
+# the precondition is an entry fact for the safety walk
+# ---------------------------------------------------------------------------
+#
+# `@requires` is assumed at entry everywhere else in the calculus, so the
+# index-bounds and division obligations start from it. It is only the *entry*
+# fact: an assignment rebinds the name to a fresh SSA variable, so a fact about
+# the old value is never read as a fact about the new one.
+
+@contract
+@requires(lambda i: i >= 0)
+@ensures(lambda result: result == 0)
+def if_guard_with_requires(a: list, i: int) -> int:
+    if i < len(a) and a[i] == 0:
+        return 0
+    return 0
+
+
+@contract
+@ensures(lambda result: result == 0)
+def if_guard_without_requires(a: list, i: int) -> int:
+    if i < len(a) and a[i] == 0:
+        return 0
+    return 0
+
+
+@contract
+@requires(lambda i: i >= 0)
+@ensures(lambda result: result == 0)
+def if_guard_after_assignment(a: list, i: int) -> int:
+    i = i - 1
+    if i < len(a) and a[i] == 0:
+        return 0
+    return 0
+
+
+class TestPreconditionAssumedBySafety:
+    def test_the_requires_makes_the_index_safe(self):
+        """`@requires(0 <= i)` is the entry guard of the bounds obligation."""
+        report = verify_program(if_guard_with_requires)
+        bounds = [o for o in report.obligations if o.kind == "index bounds"]
+        assert [o.status for o in bounds] == ["VERIFIED"]
+        assert bounds[0].formula == Implies(
+            And(Le(IntVal(0), _I), _bounds_guard()),
+            And(Le(IntVal(0), _I), _bounds_guard()))
+
+    def test_without_the_requires_the_index_stays_unsafe(self):
+        """No precondition, no entry fact: the lower bound is unproved."""
+        report = verify_program(if_guard_without_requires)
+        bounds = [o for o in report.obligations if o.kind == "index bounds"]
+        assert [o.status for o in bounds] == ["FAILED"]
+        assert bounds[0].formula == Implies(
+            _bounds_guard(), And(Le(IntVal(0), _I), _bounds_guard()))
+
+    def test_an_assignment_invalidates_the_entry_fact(self):
+        """`i = i - 1` rebinds i, so `0 <= i` says nothing about the new one."""
+        report = verify_program(if_guard_after_assignment)
+        bounds = [o for o in report.obligations if o.kind == "index bounds"]
+        assert [o.status for o in bounds] == ["FAILED"]

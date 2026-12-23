@@ -299,6 +299,12 @@ a shadowed binder name cannot name the binder it shadows, and a binder
 literally named `fun` or `let` collides with the parser's keyword
 dispatch.
 
+`pretty`'s output is not in that reader's language as a whole, but where it
+is, the printer decides whether an application argument needs parentheses by
+re-parsing the bare and the wrapped text with the same reader - not from a
+list of node kinds - so a `Lam` argument is delimited and a dependent `Pi`
+argument is left bare. The round-trip test pins that decision as well.
+
 ## End-to-end: checking a theorem file
 
 1. `pylean check file.py` resets the default environment to a fresh

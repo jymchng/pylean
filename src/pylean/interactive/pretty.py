@@ -46,8 +46,8 @@ def pretty(e: Expr, names: Optional[List[str]] = None) -> str:
         return e.name
     if kind == "app":
         head, args = unfold_app(e)
-        parts = [pretty(head, names)]
-        parts += [pretty(a, names) for a in args]
+        parts = [_argument(head, names, head=True)]
+        parts += [_argument(a, names, head=False) for a in args]
         return "(" + " ".join(parts) + ")"
     if kind == "lam":
         inner = names + [e.name]
@@ -67,6 +67,67 @@ def pretty(e: Expr, names: Optional[List[str]] = None) -> str:
     if kind == "meta":
         return "?m" + str(e.id)
     return "<" + kind + ">"
+
+
+# The probe head an argument is re-parsed beside. It only has to be a name the
+# certificate reader resolves, so the probe is about the argument's own
+# delimiters and nothing else.
+_PROBE = "Nat.zero"
+
+
+def _argument(e: Expr, names: List[str], head: bool) -> str:
+    """Render an application's head or argument, parenthesised when it must be.
+
+    The decision is made by re-parsing, not from a list of node kinds: the
+    argument is put in the position it will occupy - ``(HEAD probe)`` or
+    ``(probe ARG)`` - once bare and once wrapped in parentheses, and both
+    texts are read back with the same reader certificates use
+    (``cli/certificate.py``). If the wrapped text parses and the bare one
+    either fails or parses to something else, the bare form is ambiguous and
+    the parentheses are printed. A ``Lam`` is the clear case: ``(f fun (x :
+    Nat) => x)`` reads ``fun`` as a constant and then chokes on ``=>``, while
+    ``(f (fun (x : Nat) => x))`` is the lambda. A ``Pi`` whose binder is used
+    needs no parentheses - ``(f (x : Nat) -> x)`` already reads as one
+    argument, because the ``->`` and its codomain are consumed inside the
+    group.
+
+    When neither text parses there is nothing to compare, so the argument is
+    left as it was: adding parentheses could not make it readable, and this
+    slice does not claim the printer's whole output is in the reader's
+    language (it is not - ``Eq.{1}`` and the arrow form ``Nat -> Nat`` are
+    spellings only the printer produces).
+    """
+    text = pretty(e, names)
+    if head:
+        bare = "(" + text + " " + _PROBE + ")"
+        wrapped = "((" + text + ") " + _PROBE + ")"
+    else:
+        bare = "(" + _PROBE + " " + text + ")"
+        wrapped = "(" + _PROBE + " (" + text + "))"
+    if _reparses_differently(bare, wrapped):
+        return "(" + text + ")"
+    return text
+
+
+def _reparses_differently(bare: str, wrapped: str) -> bool:
+    """Does wrapping change what ``bare`` parses to?
+
+    True only when ``wrapped`` parses and ``bare`` does not, or parses to
+    another term. The reader is imported here rather than at module level: the
+    pretty printer is used by the REPL and the CLI imports it, so a top-level
+    import of the CLI's certificate module would tie the two packages together
+    for a decision that is only needed when this printer actually runs.
+    """
+    from pylean.cli.certificate import CertificateError, parse_term
+    try:
+        want = parse_term(wrapped)
+    except CertificateError:
+        return False
+    try:
+        got = parse_term(bare)
+    except CertificateError:
+        return True
+    return got != want
 
 
 def _binder_unused(body: Expr) -> bool:

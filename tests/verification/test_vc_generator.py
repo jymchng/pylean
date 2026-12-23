@@ -28,7 +28,7 @@ from pylean.verification.semantics import (
     Var,
 )
 from pylean.verification.weakest_precondition import (
-    Assign, Assert, Break, Continue, Fail, If, Return, While,
+    Assign, Assert, Break, Continue, Fail, If, Return, UnrolledFor, While,
 )
 from pylean.verification import vc_generator as vc
 from pylean.verification.vc_generator import (
@@ -533,6 +533,209 @@ def for_range_continue(n: int) -> int:
     return total
 
 
+def for_tuple_names(a: int, b: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (a, b):
+        total += x
+    return total
+
+
+def for_list_literal(n: int) -> int:
+    total = 0
+    for x in [1, 2, 3]:
+        total += x
+    return total
+
+
+def for_empty_literal(n: int) -> int:
+    total = 0
+    # invariant: total == 0
+    for x in ():
+        total += 1
+    return total
+
+
+def for_literal_else(x: int) -> int:
+    for x in (1, 2):
+        pass
+    else:
+        pass
+    return x
+
+
+def for_literal_tuple_target(x: int) -> int:
+    for a, b in ((1, 2),):
+        pass
+    return x
+
+
+def for_literal_starred(xs: int) -> int:
+    for x in (*xs, 1):
+        pass
+    return 0
+
+
+def for_literal_break(x: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2, 3):
+        total += x
+        break
+    return total
+
+
+def for_literal_continue(x: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2):
+        total += x
+        continue
+        total += 100
+    return total
+
+
+def for_literal_break_in_branch(x: int) -> int:
+    total = 0
+    for x in (1, 2):
+        if x == 1:
+            break
+        total += x
+    return total
+
+
+def for_literal_continue_in_branch(x: int) -> int:
+    total = 0
+    for x in (1, 2):
+        if x == 1:
+            continue
+        total += x
+    return total
+
+
+def for_literal_nested_loop_break(x: int) -> int:
+    total = 0
+    for x in (1, 2):
+        # invariant: total >= 0
+        while total < 1:
+            total += 1
+            break
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 1)
+def sum_break(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2, 3):
+        total += x
+        break
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 6)
+def sum_continue(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2, 3):
+        total += x
+        continue
+        total += 10
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 6)
+def break_wrong_post(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2, 3):
+        total += x
+        break
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 1)
+def sum_break_in_branch(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2, 3):
+        if x == 2:
+            break
+        total += x
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 2)
+def break_branch_wrong_post(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2):
+        if x == 2:
+            total += 10
+            break
+        total += 1
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result >= 0)
+def break_branch_exit_invariant(n: int) -> int:
+    total = 0
+    # invariant: total <= 3
+    for x in (1, 2):
+        if x == 2:
+            total += 5
+            break
+        total += 1
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 4)
+def sum_continue_in_branch(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2, 3):
+        if x == 2:
+            continue
+        total += x
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 6)
+def sum_tuple_literal(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2, 3):
+        total += x
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result >= 0)
+def sum_tuple_invariant_fails(n: int) -> int:
+    total = 0
+    # invariant: total < 1
+    for x in (1, 2, 3):
+        total += x
+    return total
+
+
 def match_plain(x: int) -> int:
     y = 0
     match x:
@@ -982,6 +1185,128 @@ class TestTranslateBody:
         # and the ordinary path still increments at the end of the body
         assert loop.body[-1] == Assign(
             "for_i!2", S.Add(Var("for_i!2"), IntVal(1)))
+
+    def test_for_tuple_literal_is_unrolled_with_a_fresh_binding_per_element(self):
+        """Each element is a copy of the body: a fresh SSA name for the target,
+        the invariant checked before it, and one last check at the exit - all
+        in the state the previous copy left."""
+        stmts, _ = translate_body(for_tuple_names,
+                                 {"a": Var("a"), "b": Var("b")})
+        assert stmts == [
+            Assign("total!1", IntVal(0)),
+            Assign("x!2", Var("a")),
+            Assert(Le(IntVal(0), Var("total!1")),
+                   "loop invariant (iteration 1)"),
+            Assign("total!3", S.Add(Var("total!1"), Var("x!2"))),
+            Assign("x!4", Var("b")),
+            Assert(Le(IntVal(0), Var("total!3")),
+                   "loop invariant (iteration 2)"),
+            Assign("total!5", S.Add(Var("total!3"), Var("x!4"))),
+            Assert(Le(IntVal(0), Var("total!5")), "loop invariant (exit)"),
+            Return(Var("total!5")),
+        ]
+
+    def test_for_list_literal_is_unrolled_too(self):
+        stmts, _ = translate_body(for_list_literal, {"n": Var("n")})
+        assert [s for s in stmts if isinstance(s, While)] == []
+        bound = [s.name for s in stmts if isinstance(s, Assign)
+                 and s.name.startswith("x!")]
+        assert bound == ["x!2", "x!4", "x!6"]
+        assert stmts[-1] == Return(Var("total!7"))
+
+    def test_for_empty_literal_checks_only_the_exit_invariant(self):
+        stmts, _ = translate_body(for_empty_literal, {"n": Var("n")})
+        assert stmts == [
+            Assign("total!1", IntVal(0)),
+            Assert(Eq(Var("total!1"), IntVal(0)), "loop invariant (exit)"),
+            Return(Var("total!1")),
+        ]
+
+    def test_for_literal_invariant_is_checked_before_each_copy(self):
+        stmts, _ = translate_body(sum_tuple_invariant_fails,
+                                 {"n": Var("n")})
+        checks = [s.cond for s in stmts if isinstance(s, Assert)]
+        assert checks == [
+            Lt(Var("total!1"), IntVal(1)),
+            Lt(Var("total!3"), IntVal(1)),
+            Lt(Var("total!5"), IntVal(1)),
+            Lt(Var("total!7"), IntVal(1)),
+        ]
+
+    def test_for_literal_break_drops_later_copies(self):
+        """The break ends the copy, no later copy is translated, and the exit
+        assert is translated in the state the break leaves."""
+        stmts, _ = translate_body(for_literal_break, {"x": X})
+        assert stmts == [
+            Assign("total!1", IntVal(0)),
+            Assign("x!2", IntVal(1)),
+            Assert(Le(IntVal(0), Var("total!1")),
+                   "loop invariant (iteration 1)"),
+            Assign("total!3", S.Add(Var("total!1"), Var("x!2"))),
+            Assert(Le(IntVal(0), Var("total!3")), "loop invariant (exit)"),
+            Return(Var("total!3")),
+        ]
+
+    def test_for_literal_continue_drops_the_rest_of_the_copy(self):
+        """`total += 100` after the continue is never translated, and the next
+        copy still runs on the scope the continue left."""
+        stmts, _ = translate_body(for_literal_continue, {"x": X})
+        assert [s.name for s in stmts if isinstance(s, Assign)] == [
+            "total!1", "x!2", "total!3", "x!4", "total!5"]
+        asserts = [s for s in stmts if isinstance(s, Assert)]
+        assert [a.message for a in asserts] == [
+            "loop invariant (iteration 1)", "loop invariant (iteration 2)",
+            "loop invariant (exit)"]
+        assert asserts[-1].cond == Le(IntVal(0), Var("total!5"))
+
+    def test_for_literal_break_in_a_branch_stays_one_unrolled_statement(self):
+        """A branch exit needs the scopes of both paths, so the copies become
+        one UnrolledFor: the break carries the scope it occurs in and the
+        other path still reaches the second copy."""
+        stmts, _ = translate_body(for_literal_break_in_branch, {"x": X})
+        unrolled = [s for s in stmts if isinstance(s, UnrolledFor)]
+        assert len(unrolled) == 1
+        loop = unrolled[0]
+        assert len(loop.copies) == 2
+        branch = loop.copies[0][1]
+        assert isinstance(branch, If)
+        assert branch.then == [Break({"x": Var("x!2"),
+                                      "total": Var("total!1")})]
+        assert loop.entry_scopes[1]["total"] == Var("total!3")
+        assert loop.final_scope["total"] == Var("total!5")
+
+    def test_for_literal_continue_in_a_branch_marks_the_jump(self):
+        stmts, _ = translate_body(for_literal_continue_in_branch, {"x": X})
+        loop = [s for s in stmts if isinstance(s, UnrolledFor)][0]
+        branch = loop.copies[0][1]
+        assert isinstance(branch, If)
+        assert branch.then == [Continue({"x": Var("x!2"),
+                                         "total": Var("total!1")})]
+
+    def test_for_literal_break_in_a_nested_loop_stays_there(self):
+        """The unrolling does not claim a break that belongs to an inner real
+        loop: both copies are kept and the break is inside the While body."""
+        stmts, _ = translate_body(for_literal_nested_loop_break, {"x": X})
+        bound = [s.name for s in stmts if isinstance(s, Assign)
+                 and s.name.startswith("x!")]
+        assert bound == ["x!2", "x!4"]
+        loops = [s for s in stmts if isinstance(s, While)]
+        assert len(loops) == 2
+        assert any(isinstance(t, Break) for t in loops[0].body)
+
+    def test_for_literal_else_rejected(self):
+        with pytest.raises(ValueError,
+                           match="`else` on a `for` over a tuple/list"):
+            translate_body(for_literal_else, {"x": X})
+
+    def test_for_literal_tuple_target_rejected(self):
+        with pytest.raises(ValueError,
+                           match="only a simple name as the `for` target"):
+            translate_body(for_literal_tuple_target, {"x": X})
+
+    def test_for_literal_starred_element_rejected(self):
+        with pytest.raises(ValueError, match="starred element"):
+            translate_body(for_literal_starred, {"xs": X})
 
     def test_docstring_statement_rejected(self):
         with pytest.raises(ValueError, match="unsupported statement: Expr"):
@@ -1704,6 +2029,93 @@ class TestVerifyProgram:
         assert len(exit_obl) == 1
         assert exit_obl[0].status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()
+
+    def test_for_tuple_literal_with_invariant_verifies(self):
+        """The unrolled copies are exact and each invariant check is
+        discharged; the postcondition (the sum is 6) is only provable from the
+        last copy's state."""
+        report = verify_program(sum_tuple_literal)
+        assert report.verified is True
+        assert report.partially_verified is False
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert all(o.status == "VERIFIED" for o in report.obligations)
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_for_tuple_invariant_failing_on_the_second_iteration_is_failed(self):
+        """`total < 1` holds on entry but not after the first element, so the
+        check before the second copy fails: the report is FAILED, never
+        VERIFIED."""
+        report = verify_program(sum_tuple_invariant_fails)
+        assert report.verified is False
+        assert report.partially_verified is False
+        assert report.obligations[-1].kind == "postcondition"
+        assert report.obligations[-1].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_for_literal_break_verifies(self):
+        """The break leaves total == 1, which is both the postcondition and
+        the state the exit assert checks."""
+        report = verify_program(sum_break)
+        assert report.verified is True
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_for_literal_continue_verifies(self):
+        """The sum is 6, not 36: the `+= 10` after each continue is dropped,
+        and the next copy still sees the previous one's total."""
+        report = verify_program(sum_continue)
+        assert report.verified is True
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_for_literal_break_with_a_wrong_postcondition_is_failed(self):
+        """After the break total is 1, but the postcondition asks for 6: the
+        report is FAILED, never VERIFIED."""
+        report = verify_program(break_wrong_post)
+        assert report.verified is False
+        assert report.obligations[-1].kind == "postcondition"
+        assert report.obligations[-1].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_for_literal_break_in_a_branch_verifies(self):
+        """The `if` rule keeps both paths: the break path establishes the
+        postcondition in the state it leaves, and the other path runs the
+        later copies."""
+        report = verify_program(sum_break_in_branch)
+        assert report.verified is True
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_for_literal_branch_break_with_a_wrong_postcondition_fails(self):
+        """Only the break path is wrong: it leaves total == 11 where the
+        postcondition asks for 2, while the continuing path leaves 2.  The
+        report is FAILED, never VERIFIED."""
+        report = verify_program(break_branch_wrong_post)
+        assert report.verified is False
+        assert report.obligations[-1].kind == "postcondition"
+        assert report.obligations[-1].status == "FAILED"
+        rendered = S.to_string(report.obligations[-1].formula)
+        assert "((0 + 1) + 10) == 2" in rendered   # the break path
+        assert "((0 + 1) + 1) == 2" in rendered     # the continuing path
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_for_literal_break_exit_invariant_is_checked_on_both_paths(self):
+        """`total <= 3` holds before the second copy but the break leaves
+        total == 6, so the exit assert fails on that path; the continuing path
+        leaves 2 and satisfies it.  Both are in the obligation."""
+        report = verify_program(break_branch_exit_invariant)
+        assert report.verified is False
+        rendered = S.to_string(report.obligations[-1].formula)
+        assert "((0 + 1) + 5) <= 3" in rendered     # the break path
+        assert "((0 + 1) + 1) <= 3" in rendered     # the continuing path
+
+    def test_for_literal_continue_in_a_branch_verifies(self):
+        """The continue path skips the rest of its copy (the 2) and the next
+        copy starts from the state it left; the sum is 1 + 3 = 4."""
+        report = verify_program(sum_continue_in_branch)
+        assert report.verified is True
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert "Result:  VERIFIED" in report.render()
 
 
 # ---------------------------------------------------------------------------

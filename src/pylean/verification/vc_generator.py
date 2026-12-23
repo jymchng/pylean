@@ -305,19 +305,28 @@ def _translate_operand(node: pyast.expr,
     return _translate_expr(node, scope)
 
 
-def _raised_exceptions(stmts: List) -> List[str]:
-    """The exception names raised anywhere in ``stmts``."""
-    names: List[str] = []
+def _route_raises(stmts: List, handler: List) -> List:
+    """Make a matching raise in ``stmts`` run ``handler``.
+
+    A ``raise ZeroDivisionError`` inside ``try ... except
+    ZeroDivisionError`` is caught, so its path is the handler's, not an
+    unproved exception exit.  A raise that already has a handler (an inner
+    ``try`` caught it) is left alone, and so is a raise of another type - no
+    handler matches it.  The rewrite follows ``if`` branches; a raise inside a
+    nested loop is left alone, because the exception would leave the loop and
+    the inlined handler does not model that.
+    """
+    out = []
     for stmt in stmts:
-        if isinstance(stmt, Raise):
-            names.append(stmt.exception)
+        if (isinstance(stmt, Raise) and stmt.handler is None
+                and stmt.exception == "ZeroDivisionError"):
+            out.append(Raise(stmt.exception, stmt.exprs, handler))
         elif isinstance(stmt, If):
-            names.extend(_raised_exceptions(stmt.then))
-            names.extend(_raised_exceptions(stmt.orelse))
-        elif isinstance(stmt, While):
-            names.extend(_raised_exceptions(stmt.body))
-            names.extend(_raised_exceptions(stmt.orelse))
-    return names
+            out.append(If(stmt.cond, _route_raises(stmt.then, handler),
+                          _route_raises(stmt.orelse, handler)))
+        else:
+            out.append(stmt)
+    return out
 
 
 ast_name = pyast.Name
@@ -506,16 +515,8 @@ class _BodyTranslator:
                              "supported")
         if handler.name:
             raise ValueError("an `except` that binds a name is not supported")
-        body = self.translate_list(s.body, scope)
-        if "ZeroDivisionError" in _raised_exceptions(body):
-            # The handler is translated as the alternative to a zero divisor,
-            # not to an explicit raise: modelling it as catching the raise
-            # would need a second kind of handler path.  Refuse by name
-            # instead of letting the raise slip past the handler.
-            raise ValueError(
-                "a `raise ZeroDivisionError` inside a `try` with a "
-                "ZeroDivisionError handler is not supported")
         caught = self.translate_list(handler.body, scope)
+        body = _route_raises(self.translate_list(s.body, scope), caught)
         conditions = []
         for _label, formula in safety_obligations(body):
             # A safety obligation is `path guard -> divisor != 0`; at the top

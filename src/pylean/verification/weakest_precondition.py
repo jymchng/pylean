@@ -162,6 +162,10 @@ class Raise:
 
     exception: str
     exprs: List[Sym] = field(default_factory=list)
+    # The statements of a matching handler, when this raise is caught (see
+    # the `try` translation): the raise path is then the handler's wp instead
+    # of an unproved exit.  None means nothing catches it.
+    handler: Optional[List] = None
 
 
 @dataclass
@@ -262,10 +266,13 @@ def _ends_with_raise(stmts: List) -> bool:
     After ``_live_prefix`` the only statement left at the end is the first
     one that cannot fall through; a raise there means the sequence leaves the
     function abnormally, so an ``if`` branch holding it has no normal exit to
-    establish the postcondition for.
+    establish the postcondition for.  A raise that a handler catches is not
+    such an exit: the handler is the continuation, so it stays in the normal
+    path.
     """
     live = _live_prefix(stmts)
-    return bool(live) and isinstance(live[-1], Raise)
+    return (bool(live) and isinstance(live[-1], Raise)
+            and live[-1].handler is None)
 
 
 def _is_dead_assert(stmt) -> bool:
@@ -486,11 +493,16 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         return _bind_wp("__result__", stmt.value, post)
 
     if isinstance(stmt, Raise):
-        # An exception exit ends the path: there is no continuation state to
-        # satisfy Q in.  The obligation states that the path is not proved -
-        # its formula is False - so a reachable raise is reported, never
-        # accepted.  The exception's name is in the label because that is what
-        # a reader has to act on.
+        # A caught raise runs its handler: the exceptional path and the
+        # handler join exactly, and the handler's own obligations are
+        # generated here, under the guard the raise sits in.
+        if stmt.handler is not None:
+            return _wp_seq(stmt.handler, Q, obligations, loop, post)
+        # An uncaught exception exit ends the path: there is no continuation
+        # state to satisfy Q in.  The obligation states that the path is not
+        # proved - its formula is False - so a reachable raise is reported,
+        # never accepted.  The exception's name is in the label because that
+        # is what a reader has to act on.
         obligations.append(("exception path (%s)" % stmt.exception,
                             BoolVal(False)))
         return BoolVal(False)

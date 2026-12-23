@@ -10,6 +10,7 @@ import pytest
 from pylean.kernel import (
     App,
     Const,
+    DefDecl,
     Converter,
     DeclarationKind,
     Environment,
@@ -22,6 +23,7 @@ from pylean.logic.named import (
     napp, nconst, nimp, nlam, npi, nvar, to_de_brujin,
 )
 from pylean.stdlib.base import declare_base
+from pylean.stdlib.lists import declare_lists
 from pylean.stdlib.nat import declare_nat
 from pylean.stdlib.primes import declare_primes
 
@@ -59,6 +61,7 @@ def primes_env():
     env = Environment()
     declare_base(env)
     declare_nat(env)
+    declare_lists(env)
     before = set(env.decl_names())
     declare_primes(env)
     added = sorted(set(env.decl_names()) - before)
@@ -87,8 +90,8 @@ def test_euclid_theorem_and_corollary_are_kernel_checked(primes_env):
     env, _ = primes_env
     tc = TypeChecker(env)
     for name in ("exists_prime_gt", "no_finite_primes",
-                 "two_distinct_primes", "exists_factors",
-                 "prime_two", "prime_three"):
+                 "two_distinct_primes", "euclid_lemma",
+                 "prime_dvd_square", "prime_dvd_mul_primes"):
         decl = env.get(name)
         assert isinstance(decl, TheoremDecl)
         # re-check the stored proof term against the stored statement
@@ -110,6 +113,34 @@ def test_prime_definition_shape(primes_env):
                           _eq(nvar("d"), p))))),
         [])
     assert conv.is_def_eq(prime_p, expected)
+
+
+def test_euclid_lemma_statement_shape(primes_env):
+    env, _ = primes_env
+    decl = env.get("euclid_lemma")
+    dvd = lambda x, y: napp(nconst("dvd"), x, y)  # noqa: E731
+    expected = to_de_brujin(
+        npi("p", Nat, npi("a", Nat, npi("b", Nat,
+            nimp(_prime(nvar("p")),
+                 nimp(dvd(nvar("p"),
+                          napp(nconst("Nat.mul"), nvar("a"), nvar("b"))),
+                      _or(dvd(nvar("p"), nvar("a")),
+                          dvd(nvar("p"), nvar("b")))))))), [])
+    assert Converter(env).is_def_eq(decl.type, expected)
+
+
+def test_factor_list_witness_is_usable(primes_env):
+    """`factors_twelve` is a Type-valued witness and evaluates to [2, 2, 3]."""
+    env, _ = primes_env
+    tc = TypeChecker(env)
+    witness = env.get("factors_twelve")
+    assert isinstance(witness, DefDecl)
+    # it is an inhabitant of the Type `PrimeFactorList 12`
+    tc.check(witness.value, witness.type)
+    # and the kernel evaluates it to the concrete list [2, 2, 3]
+    evaluated = env.get("factors_twelve_list")
+    assert isinstance(evaluated, TheoremDecl)
+    tc.check(evaluated.value, evaluated.type)
 
 
 def _num(n):

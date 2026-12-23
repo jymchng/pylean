@@ -168,3 +168,37 @@ def test_concrete_factorisation_of_twelve(primes_env):
              App(Const("Not"),
                  App(App(App(Const("Eq", (level_one(),)), Const("Nat")),
                      _num(12)), Const("Nat.zero"))))
+
+
+def _nat_list(xs):
+    U = (level_one(),)
+    term = App(Const("List.nil", U), Const("Nat"))
+    for x in reversed(xs):
+        term = app_n(Const("List.cons", U), [Const("Nat"), _num(x), term])
+    return term
+
+
+def test_factor_computes(primes_env):
+    """factor is a real function: 12 -> [2,2,3], 7 -> [7], 1 -> []."""
+    env, _ = primes_env
+    tc = TypeChecker(env)
+    Nat = Const("Nat")
+    ListNat = App(Const("List", (level_one(),)), Nat)
+    for n, expected in [(12, [2, 2, 3]), (7, [7]), (1, [])]:
+        lhs = app_n(Const("factor"), [_num(n)])
+        rhs = _nat_list(expected)
+        tc.check(
+            app_n(Const("Eq.refl", (level_one(),)), [ListNat, rhs]),
+            app_n(Const("Eq", (level_one(),)), [ListNat, lhs, rhs]))
+
+
+def test_factor_product(primes_env):
+    """The computed list multiplies back to the number."""
+    env, _ = primes_env
+    tc = TypeChecker(env)
+    Nat = Const("Nat")
+    twelve = _num(12)
+    lhs = app_n(Const("product"), [app_n(Const("factor"), [twelve])])
+    tc.check(
+        app_n(Const("Eq.refl", (level_one(),)), [Nat, twelve]),
+        app_n(Const("Eq", (level_one(),)), [Nat, lhs, twelve]))

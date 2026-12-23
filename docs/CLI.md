@@ -85,6 +85,26 @@ pylean check cycle_a.py
 ERROR: circular import detected: /tmp/nova/cycle_a.py -> /tmp/nova/cycle_b.py -> /tmp/nova/cycle_a.py
 ```
 
+`--timeout SECONDS` bounds the check of each file. A file still being
+checked when the bound expires is stopped and reported as a timeout -
+a status, not a crash:
+
+```bash
+pylean check hard.py --timeout 5
+```
+
+```
+TIMEOUT: checking stopped after 5s
+```
+
+The line goes to standard error (prefixed with the file name when several
+paths are given), the exit status is 1 like any other failed file, and the
+remaining files are still checked. With `--json` the document has
+`"ok": false` and its `error` field starts with `TIMEOUT:`. The flag is
+optional and a check without it is unbounded, as before; `SECONDS` must be
+positive. On a platform without `SIGALRM` the flag is reported as an
+`ERROR:` rather than silently ignored.
+
 A diamond is not a cycle: when `a` imports `b` and `c` and both import
 `d`, `d` is executed once and the second import reuses the loaded module.
 

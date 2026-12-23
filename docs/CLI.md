@@ -648,7 +648,10 @@ function's name, whether it verified, and its obligations.
     "obligations": [
       {
         "kind": "postcondition",
+        "loop_line": null,
         "status": "VERIFIED",
+        "backend": "",
+        "reason": "",
         "formula": "Implies(left=Le(left=IntVal(value=0), right=Var(name='x')), right=Eq(left=Add(left=Var(name='x'), right=IntVal(value=1)), right=Add(left=Var(name='x'), right=IntVal(value=1))))"
       }
     ]
@@ -662,7 +665,28 @@ The fields are:
 | --- | --- |
 | `function` | The decorated function's name |
 | `verified` | `true` when every obligation of that function was discharged |
-| `obligations` | One `{kind, status, formula}` object per obligation; `status` is `VERIFIED` or `FAILED` |
+| `obligations` | One obligation object per obligation, described below |
+
+Each obligation object carries:
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | The obligation's base kind (`postcondition`, `loop invariant preservation`, `division safety`, ...) |
+| `loop_line` | The source line a loop obligation is attributed to, as an integer, or `null` when the obligation does not come from a loop |
+| `status` | `VERIFIED`, `UNVERIFIED (solver)` or `FAILED` |
+| `backend` | The solver backend that answered, when `status` is `UNVERIFIED (solver)` |
+| `reason` | The one-line reason a solver answer is not a proof |
+| `formula` | The symbolic obligation |
+
+A loop obligation's kind is one label in the human report
+(`loop invariant preservation (line 7)`); `--json` splits it, so a tool reads
+`kind` and `loop_line` instead of parsing the label. The human rendering is
+unchanged:
+
+```json
+{"kind": "postcondition", "loop_line": null, "status": "VERIFIED", "backend": "", "reason": "", "formula": "..."}
+{"kind": "loop invariant preservation", "loop_line": 7, "status": "VERIFIED", "backend": "", "reason": "", "formula": "..."}
+```
 
 With several files, `--json` prints one document per file, in the order
 given (or the sorted directory order), the same concatenated-document
@@ -693,7 +717,10 @@ pylean report increment.py --json
     "obligations": [
       {
         "kind": "postcondition",
+        "loop_line": null,
         "status": "VERIFIED",
+        "backend": "",
+        "reason": "",
         "formula": "Implies(left=Le(left=IntVal(value=0), right=Var(name='x')), right=Eq(left=Add(left=Var(name='x'), right=IntVal(value=1)), right=Add(left=Var(name='x'), right=IntVal(value=1))))"
       }
     ]

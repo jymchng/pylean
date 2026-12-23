@@ -115,6 +115,37 @@ def _emit_json(payload: dict) -> None:
     print(json.dumps(payload, indent=2))
 
 
+def _kind_and_line(kind: str):
+    """Split an obligation kind into its base and its loop line.
+
+    ``vc_generator`` attributes a loop's obligations as
+    ``"loop invariant preservation (line 7)"``.  The JSON carries the two
+    pieces as data (``kind`` and ``loop_line``) so a tool does not have to
+    parse the label; the human report keeps the joined spelling.
+    """
+    marker = " (line "
+    at = kind.rfind(marker)
+    if at < 0 or not kind.endswith(")"):
+        return kind, None
+    digits = kind[at + len(marker):-1]
+    if not digits.isdigit():
+        return kind, None
+    return kind[:at], int(digits)
+
+
+def _obligation_payload(o) -> dict:
+    """One obligation in the --json report, with its attribution as data."""
+    kind, loop_line = _kind_and_line(o.kind)
+    return {
+        "kind": kind,
+        "loop_line": loop_line,
+        "status": o.status,
+        "backend": o.backend,
+        "reason": o.reason,
+        "formula": str(o.formula),
+    }
+
+
 def _expand_paths(paths: List[str]) -> List[str]:
     """Expand each path: a directory becomes its sorted, recursive ``*.py``.
 
@@ -723,10 +754,7 @@ def _verify_file(path: str, as_json: bool, show_path: bool = False) -> int:
                 "function": r.function,
                 "verified": r.verified,
                 "obligations": [
-                    {"kind": o.kind, "status": o.status,
-                     "backend": o.backend, "reason": o.reason,
-                     "formula": str(o.formula)}
-                    for o in r.obligations],
+                    _obligation_payload(o) for o in r.obligations],
             })
         print(json.dumps(payload, indent=2))
     return 0 if ok else 1

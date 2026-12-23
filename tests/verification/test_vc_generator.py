@@ -659,6 +659,20 @@ def for_literal_starred(xs: int) -> int:
     return 0
 
 
+def for_dict_literal(x: int) -> int:
+    total = 0
+    for k in {'a': 1}:
+        total += 1
+    return total
+
+
+def for_dict_items(d: int) -> int:
+    total = 0
+    for k, v in d.items():
+        total += 1
+    return total
+
+
 def for_literal_break(x: int) -> int:
     total = 0
     # invariant: total >= 0
@@ -1475,6 +1489,16 @@ class TestTranslateBody:
     def test_for_literal_starred_element_rejected(self):
         with pytest.raises(ValueError, match="starred element"):
             translate_body(for_literal_starred, {"xs": X})
+
+    def test_for_dict_literal_rejected_by_name(self):
+        """A dict display is not a sequence with a fixed order: refused by
+        name, not translated as if it were a tuple of keys."""
+        with pytest.raises(ValueError, match="dict literal is not unrolled"):
+            translate_body(for_dict_literal, {"x": X})
+
+    def test_for_dict_items_rejected_by_name(self):
+        with pytest.raises(ValueError, match="dict is not unrolled"):
+            translate_body(for_dict_items, {"d": X})
 
     def test_docstring_statement_rejected(self):
         with pytest.raises(ValueError, match="unsupported statement: Expr"):

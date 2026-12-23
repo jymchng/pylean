@@ -407,6 +407,20 @@ otherwise the unevaluated argument would be recomputed at every occurrence
 and `factor 12` would exceed the default reduction fuel.
 >>>>>>> origin/card-305-factor-computable
 
+
+### Specifications proved so far
+
+- `is_one : Bit -> Prop` and `bit_cases : forall x, x = Bit.one \/ x = Bit.zero`
+- `bit_zero_ne_one : Not (Bit.zero = Bit.one)`
+- `eq_bit_true : forall a b, eq_bit a b = Bit.one -> a = b` (double induction)
+
+Still unproved: `le_bit_true`, `dvd_bit_true`, the least-divisor
+minimality (`1 < least_div m`, `least_div m | m`, and no smaller divisor),
+the cofactor equation `m = d * cofactor m d` with `cofactor m d < m`, and
+the fuel induction giving `product (factor_fuel f n) = n` and
+`all_prime (factor n)` for `1 < n` when `f >= n`. These are inductions over
+the same `Nat.rec` scans as the definitions.
+
 ## Axiom footprint
 
 Every declaration in the module has an **empty** axiom footprint:

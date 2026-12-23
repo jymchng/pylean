@@ -4079,6 +4079,110 @@ def _declare_factor_computable(env: Environment, b: TermBuilder) -> None:
     b.add_def("factor", to_de_brujin(npi("n", Nat, _list_nat()), []),
               to_de_brujin(factor_val, []))
 
+def _declare_factor_specs(env: Environment, b: TermBuilder) -> None:
+    BitC = nconst("Bit")
+    bit_zero = nconst("Bit.zero")
+    bit_one = nconst("Bit.one")
+
+    def _neq_bit(x, y):
+        return napp(nconst("Eq", U1), BitC, x, y)
+
+    def _rfl_bit(x):
+        return napp(nconst("Eq.refl", U1), BitC, x)
+
+    def _eq_bit(x, y):
+        return napp(napp(nconst("eq_bit"), x), y)
+
+    # is_one : Bit -> Prop  (True on Bit.one, False on Bit.zero)
+    is_one_val = nlam(
+        "x", BitC,
+        napp(nconst("Bit.rec", level_one()), nlam("_b", BitC, NProp),
+             FalseC, TrueC, nvar("x")))
+    b.add_def("is_one", to_de_brujin(npi("x", BitC, NProp), []),
+              to_de_brujin(is_one_val, []))
+
+    # bit_zero_ne_one : Not (Bit.zero = Bit.one)
+    h_one = napp(nconst("eq_symm"), BitC, bit_zero, bit_one, nvar("h"))
+    transported = napp(nconst("eq_subst"), BitC, bit_one, bit_zero,
+                       nconst("is_one"), h_one, nconst("True.intro"))
+    val = nlam("h", _neq_bit(bit_zero, bit_one), transported)
+    b.add_theorem("bit_zero_ne_one",
+                  to_de_brujin(_not(_neq_bit(bit_zero, bit_one)), []),
+                  to_de_brujin(val, []))
+
+    # bit_cases : forall x, Or (x = Bit.one) (x = Bit.zero)
+    motive = nlam(
+        "x", BitC,
+        _or(_neq_bit(nvar("x"), bit_one),
+            _neq_bit(nvar("x"), bit_zero)))
+    ty = npi("x", BitC, _or(_neq_bit(nvar("x"), bit_one),
+                            _neq_bit(nvar("x"), bit_zero)))
+    val = nlam(
+        "x", BitC,
+        napp(nconst("Bit.rec", level_zero()), motive,
+             _or_inr(_neq_bit(bit_zero, bit_one),
+                     _neq_bit(bit_zero, bit_zero), _rfl_bit(bit_zero)),
+             _or_inl(_neq_bit(bit_one, bit_one),
+                     _neq_bit(bit_one, bit_zero), _rfl_bit(bit_one)),
+             nvar("x")))
+    b.add_theorem("bit_cases", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+    # eq_bit_true : forall a b, eq_bit a b = Bit.one -> a = b
+    ty = npi("a", Nat, npi("b", Nat,
+         nimp(_neq_bit(_eq_bit(nvar("a"), nvar("b")), bit_one),
+              _eq(nvar("a"), nvar("b")))))
+    motive_b0 = nlam(
+        "k", Nat,
+        nimp(_neq_bit(_eq_bit(Zero, nvar("k")), bit_one),
+             _eq(Zero, nvar("k"))))
+    zero_b_body = _nat_rec(
+        motive_b0,
+        nlam("h", _neq_bit(_eq_bit(Zero, Zero), bit_one), _rfl(Zero)),
+        nlam("k", Nat, nlam(
+            "ih", napp(motive_b0, nvar("k")),
+            nlam("h", _neq_bit(_eq_bit(Zero, _succ(nvar("k"))), bit_one),
+                 _false_elim(
+                     _eq(Zero, _succ(nvar("k"))),
+                     napp(nconst("bit_zero_ne_one"), nvar("h")))))),
+        nvar("b"), level=level_zero())
+    zero_b = nlam("b", Nat, zero_b_body)
+    motive_a = nlam(
+        "a", Nat,
+        npi("b", Nat,
+            nimp(_neq_bit(_eq_bit(nvar("a"), nvar("b")), bit_one),
+                 _eq(nvar("a"), nvar("b")))))
+    succ_b = nlam(
+        "k", Nat,
+        nlam("ihb",
+             nimp(_neq_bit(_eq_bit(_succ(nvar("a")), nvar("k")), bit_one),
+                  _eq(_succ(nvar("a")), nvar("k"))),
+             nlam("h", _neq_bit(_eq_bit(_succ(nvar("a")), _succ(nvar("k"))),
+                                bit_one),
+                  _cong(nlam("x", Nat, _succ(nvar("x"))),
+                        nvar("a"), nvar("k"),
+                        napp(napp(nvar("ih"), nvar("k")), nvar("h"))))))
+    succ_case = _nat_rec(
+        nlam("k", Nat,
+             nimp(_neq_bit(_eq_bit(_succ(nvar("a")), nvar("k")), bit_one),
+                  _eq(_succ(nvar("a")), nvar("k")))),
+        nlam("h", _neq_bit(_eq_bit(_succ(nvar("a")), Zero), bit_one),
+             _false_elim(_eq(_succ(nvar("a")), Zero),
+                         napp(nconst("bit_zero_ne_one"), nvar("h")))),
+        succ_b, nvar("b"), level=level_zero())
+    succ_a = nlam(
+        "a", Nat,
+        nlam("ih", napp(motive_a, nvar("a")),
+             nlam("b", Nat, succ_case)))
+    val = nlam(
+        "a", Nat, nlam(
+            "b", Nat,
+            napp(_nat_rec(motive_a, zero_b, succ_a, nvar("a"),
+                          level=level_zero()), nvar("b"))))
+    b.add_theorem("eq_bit_true", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+
 def declare_primes(env: Environment) -> None:
     """Declare the number-theory vocabulary and prove Euclid's theorem."""
     b = TermBuilder(env)
@@ -4096,6 +4200,7 @@ def declare_primes(env: Environment) -> None:
     _declare_fact_lemmas(env, b)
     _declare_euclid(env, b)
     _declare_factor_computable(env, b)
+    _declare_factor_specs(env, b)
     _declare_sub_lemmas(env, b)
     _declare_least_search(env, b)
     _declare_euclid_lemma(env, b)

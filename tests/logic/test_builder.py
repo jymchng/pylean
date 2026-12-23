@@ -150,11 +150,11 @@ def test_add_def_returns_the_admitted_declaration(b):
     assert b.reducer.nf(Const("tb.five")) == b.nat_numeral(5)
 
 
-def test_add_def_duplicate_name_raises_value_error(b):
-    """Re-using a name is rejected by the environment."""
+def test_add_def_duplicate_name_raises_kernel_error(b):
+    """Re-using a name for a different declaration is a name clash."""
     b.add_def("tb.dup", Nat, ZERO)
-    with pytest.raises(ValueError, match="duplicate declaration"):
-        b.add_def("tb.dup", Nat, ZERO)
+    with pytest.raises(KernelError, match="name clash for declaration"):
+        b.add_def("tb.dup", Nat, App(SUCC, ZERO))
 
 
 def test_add_def_ill_typed_raises_kernel_error(b):

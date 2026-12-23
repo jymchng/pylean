@@ -677,6 +677,70 @@ SUMMARY: 2 file(s): 1 passed, 1 failed, 0 timed out
 is always 0. As for `check`, the line is on standard error so `--json`'s
 documents stay machine-readable, and a single-file run prints none.
 
+### The human report, pinned
+
+The exact text `VerificationReport.render()` produces is pinned against three
+committed goldens (`tests/cli/golden/`) by
+`tests/cli/test_report_golden.py`, so a change to the format is a deliberate
+diff instead of a surprise noticed when somebody complains.
+
+A fully verified report:
+
+```
+Verification Report
+===================
+
+Function: increment
+
+Obligations:
+  [VERIFIED] postcondition: ((0 <= x) -> ((x + 1) == (x + 1)))
+         linear identity over Nat (kernel-checked)
+
+Kernel:  all generated proofs independently verified.
+Result:  VERIFIED
+```
+
+A partial one, with a FAILED loop obligation and the source line it came from:
+
+```
+Verification Report
+===================
+
+Function: bad_loop
+
+Obligations:
+  [VERIFIED] loop invariant initialization (line 3): ((0 <= n) -> True)
+         linear identity over Nat (kernel-checked)
+  [FAILED] loop invariant preservation (line 3): (((0 <= i!1) and (i!1 < n)) -> (0 <= i!1))
+         not discharged automatically (a manual proof or a trusted certificate is required)
+         line 3: while i < n {
+  [VERIFIED] postcondition: ((0 <= n) -> ((i!1 == 0) -> (i!1 == 0)))
+         linear identity over Nat (kernel-checked)
+
+Result:  PARTIALLY VERIFIED (some obligations are only solver-checked and are NOT theorems)
+```
+
+Solver-only evidence, which is never a theorem:
+
+```
+Verification Report
+===================
+
+Function: count
+
+Obligations:
+  [UNVERIFIED (solver: z3)] loop exit (line 7): (((0 <= i!1) and (n < i!1)) -> (i!1 == n))
+  [UNVERIFIED (solver: sympy)] postcondition: ((0 <= n) -> (0 <= n))
+
+Result:  PARTIALLY VERIFIED (some obligations are only solver-checked and are NOT theorems)
+```
+
+Regenerate them deliberately with
+`PYLEAN_UPDATE_GOLDEN=1 PYTHONPATH=src python -m pytest tests/cli/test_report_golden.py`:
+the run rewrites the fixtures and skips the cases, so it reports the rewrite
+instead of passing quietly. Review `git diff tests/cli/golden`, then re-run
+without the variable.
+
 ### `pylean verify-program FILE... --json`
 
 With `--json` the command prints the verification result as JSON instead

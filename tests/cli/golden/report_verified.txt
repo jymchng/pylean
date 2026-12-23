@@ -1,0 +1,11 @@
+Verification Report
+===================
+
+Function: increment
+
+Obligations:
+  [VERIFIED] postcondition: ((0 <= x) -> ((x + 1) == (x + 1)))
+         linear identity over Nat (kernel-checked)
+
+Kernel:  all generated proofs independently verified.
+Result:  VERIFIED

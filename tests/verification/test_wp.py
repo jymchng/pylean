@@ -206,6 +206,14 @@ class TestWpSimpleStatements:
         assert result == And(Implies(Var("c"), then_wp),
                              Implies(Not(Var("c")), Q))
 
+    def test_assert_false_makes_the_rest_dead(self):
+        """wp(assert False; rest, Q) is False, not `False and wp(rest, Q)`:
+        the rest cannot run, so it must not keep Q's shape."""
+        result, obligations = wp(
+            [Assert(BoolVal(False)), Assign("x", IntVal(1))], Q)
+        assert result == BoolVal(False)
+        assert obligations == []
+
     def test_conditional_expression_splits_both_branches(self):
         """wp(x := a if c else b, Q) is (c -> Q[a/x]) and (not c -> Q[b/x])."""
         stmt = Assign("x", Ite(Var("c"), IntVal(1), IntVal(2)))
@@ -660,6 +668,18 @@ class TestSafetyObligations:
 
     def test_assert_is_skipped(self):
         assert safety_obligations([Assert(Var("p"))]) == []
+
+    def test_assert_false_stops_the_safety_walk(self):
+        """Nothing after `assert False` executes, so an unreachable division
+        or subscript is no obligation."""
+        stmts = [Assert(BoolVal(False)),
+                 Assign("v", ListElem("xs", Var("i"))),
+                 Assign("w", FloorDiv(Var("a"), Var("b")))]
+        assert safety_obligations(stmts) == []
+
+    def test_a_symbolic_assert_does_not_stop_the_safety_walk(self):
+        stmts = [Assert(Var("p")), Assign("v", ListElem("xs", Var("i")))]
+        assert [k for k, _ in safety_obligations(stmts)] == ["index bounds"]
 
     def test_return_value_is_checked(self):
         stmts = [Return(ListElem("xs", Var("i")))]

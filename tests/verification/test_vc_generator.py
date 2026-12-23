@@ -180,6 +180,30 @@ def assert_in_branch(x: int) -> int:
 
 
 @contract
+@ensures(lambda result: result >= 0)
+def assert_false_then_division(n: int, d: int) -> int:
+    assert False
+    return n // d
+
+
+@contract
+@ensures(lambda n, result: result >= n)
+def dead_branch_assert_false(n: int) -> int:
+    x = 1
+    if x == 0:
+        assert False
+        return -1
+    return n
+
+
+@contract
+@ensures(lambda result: result == 0)
+def only_exit_through_assert_false() -> int:
+    assert False
+    return 0
+
+
+@contract
 @invariant(lambda n: n >= 0)
 def counted(n: int) -> int:
     return n
@@ -1388,6 +1412,35 @@ class TestVerifyProgram:
         assert report.verified is True
         assert [o.status for o in report.obligations] == ["VERIFIED"]
         assert "Result:  VERIFIED" in report.render()
+
+    def test_assert_false_stops_the_safety_walk(self):
+        """The division after `assert False` is unreachable: the assertion
+        is FAILED as the postcondition `False`, and no division-safety
+        obligation is reported for it."""
+        report = verify_program(assert_false_then_division)
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert report.obligations[0].status == "FAILED"
+        assert S.to_string(report.obligations[0].formula) == "(True -> False)"
+
+    def test_unreachable_code_after_assert_false_is_not_blamed(self):
+        """The branch is unreachable (x == 1, so x == 0 is false): its
+        `assert False` and its return that would break the postcondition must
+        not turn the correct function FAILED."""
+        report = verify_program(dead_branch_assert_false)
+        assert report.verified is True
+        assert report.obligations[-1].status == "VERIFIED"
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_a_function_that_only_exits_through_assert_false_is_not_verified(
+            self):
+        """`assert False` is the only exit: the postcondition obligation is
+        `False`, so the report is FAILED even though the code after it would
+        satisfy the postcondition."""
+        report = verify_program(only_exit_through_assert_false)
+        assert report.verified is False
+        assert report.obligations[-1].kind == "postcondition"
+        assert report.obligations[-1].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
 
     def test_conditional_expression_in_a_body_verifies(self):
         """Both branches deliver x, so the split conjunction is discharged."""

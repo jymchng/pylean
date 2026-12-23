@@ -583,6 +583,71 @@ def for_range_continue(n: int) -> int:
     return total
 
 
+def for_tuple_names(a: int, b: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (a, b):
+        total += x
+    return total
+
+
+def for_list_literal(n: int) -> int:
+    total = 0
+    for x in [1, 2, 3]:
+        total += x
+    return total
+
+
+def for_empty_literal(n: int) -> int:
+    total = 0
+    # invariant: total == 0
+    for x in ():
+        total += 1
+    return total
+
+
+def for_literal_else(x: int) -> int:
+    for x in (1, 2):
+        pass
+    else:
+        pass
+    return x
+
+
+def for_literal_tuple_target(x: int) -> int:
+    for a, b in ((1, 2),):
+        pass
+    return x
+
+
+def for_literal_starred(xs: int) -> int:
+    for x in (*xs, 1):
+        pass
+    return 0
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 6)
+def sum_tuple_literal(n: int) -> int:
+    total = 0
+    # invariant: total >= 0
+    for x in (1, 2, 3):
+        total += x
+    return total
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result >= 0)
+def sum_tuple_invariant_fails(n: int) -> int:
+    total = 0
+    # invariant: total < 1
+    for x in (1, 2, 3):
+        total += x
+    return total
+
+
 def match_plain(x: int) -> int:
     y = 0
     match x:
@@ -1032,6 +1097,67 @@ class TestTranslateBody:
         # and the ordinary path still increments at the end of the body
         assert loop.body[-1] == Assign(
             "for_i!2", S.Add(Var("for_i!2"), IntVal(1)))
+
+    def test_for_tuple_literal_is_unrolled_with_a_fresh_binding_per_element(self):
+        """Each element is a copy of the body: a fresh SSA name for the target,
+        the invariant checked before it, and one last check at the exit - all
+        in the state the previous copy left."""
+        stmts, _ = translate_body(for_tuple_names,
+                                 {"a": Var("a"), "b": Var("b")})
+        assert stmts == [
+            Assign("total!1", IntVal(0)),
+            Assign("x!2", Var("a")),
+            Assert(Le(IntVal(0), Var("total!1")),
+                   "loop invariant (iteration 1)"),
+            Assign("total!3", S.Add(Var("total!1"), Var("x!2"))),
+            Assign("x!4", Var("b")),
+            Assert(Le(IntVal(0), Var("total!3")),
+                   "loop invariant (iteration 2)"),
+            Assign("total!5", S.Add(Var("total!3"), Var("x!4"))),
+            Assert(Le(IntVal(0), Var("total!5")), "loop invariant (exit)"),
+            Return(Var("total!5")),
+        ]
+
+    def test_for_list_literal_is_unrolled_too(self):
+        stmts, _ = translate_body(for_list_literal, {"n": Var("n")})
+        assert [s for s in stmts if isinstance(s, While)] == []
+        bound = [s.name for s in stmts if isinstance(s, Assign)
+                 and s.name.startswith("x!")]
+        assert bound == ["x!2", "x!4", "x!6"]
+        assert stmts[-1] == Return(Var("total!7"))
+
+    def test_for_empty_literal_checks_only_the_exit_invariant(self):
+        stmts, _ = translate_body(for_empty_literal, {"n": Var("n")})
+        assert stmts == [
+            Assign("total!1", IntVal(0)),
+            Assert(Eq(Var("total!1"), IntVal(0)), "loop invariant (exit)"),
+            Return(Var("total!1")),
+        ]
+
+    def test_for_literal_invariant_is_checked_before_each_copy(self):
+        stmts, _ = translate_body(sum_tuple_invariant_fails,
+                                 {"n": Var("n")})
+        checks = [s.cond for s in stmts if isinstance(s, Assert)]
+        assert checks == [
+            Lt(Var("total!1"), IntVal(1)),
+            Lt(Var("total!3"), IntVal(1)),
+            Lt(Var("total!5"), IntVal(1)),
+            Lt(Var("total!7"), IntVal(1)),
+        ]
+
+    def test_for_literal_else_rejected(self):
+        with pytest.raises(ValueError,
+                           match="`else` on a `for` over a tuple/list"):
+            translate_body(for_literal_else, {"x": X})
+
+    def test_for_literal_tuple_target_rejected(self):
+        with pytest.raises(ValueError,
+                           match="only a simple name as the `for` target"):
+            translate_body(for_literal_tuple_target, {"x": X})
+
+    def test_for_literal_starred_element_rejected(self):
+        with pytest.raises(ValueError, match="starred element"):
+            translate_body(for_literal_starred, {"xs": X})
 
     def test_docstring_statement_rejected(self):
         with pytest.raises(ValueError, match="unsupported statement: Expr"):
@@ -1812,6 +1938,28 @@ class TestVerifyProgram:
                     if o.kind.startswith("loop exit")]
         assert len(exit_obl) == 1
         assert exit_obl[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_for_tuple_literal_with_invariant_verifies(self):
+        """The unrolled copies are exact and each invariant check is
+        discharged; the postcondition (the sum is 6) is only provable from the
+        last copy's state."""
+        report = verify_program(sum_tuple_literal)
+        assert report.verified is True
+        assert report.partially_verified is False
+        assert [o.kind for o in report.obligations] == ["postcondition"]
+        assert all(o.status == "VERIFIED" for o in report.obligations)
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_for_tuple_invariant_failing_on_the_second_iteration_is_failed(self):
+        """`total < 1` holds on entry but not after the first element, so the
+        check before the second copy fails: the report is FAILED, never
+        VERIFIED."""
+        report = verify_program(sum_tuple_invariant_fails)
+        assert report.verified is False
+        assert report.partially_verified is False
+        assert report.obligations[-1].kind == "postcondition"
+        assert report.obligations[-1].status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()
 
 

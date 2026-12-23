@@ -400,7 +400,7 @@ class _BodyTranslator:
             return [While(cond, body, inv, variant,
                           "line %d" % s.lineno, orelse)], scope
         if isinstance(s, pyast.For):
-            return self.translate_for(s, scope), scope
+            return self.translate_for(s, scope)
         if isinstance(s, pyast.Match):
             return self.translate_match(s, scope), scope
         if isinstance(s, pyast.Try):
@@ -534,30 +534,23 @@ class _BodyTranslator:
             return sym.name
         return name
 
-    def translate_for(self, s: pyast.For, scope: Dict[str, Sym]) -> List:
-        """Translate ``for x in range(start, stop): BODY`` into a guarded loop.
+    def translate_for(self, s: pyast.For,
+                      scope: Dict[str, Sym]) -> Tuple[List, Dict[str, Sym]]:
+        """Translate a ``for`` into statements and the scope after it.
 
-        The desugaring is the one Python documents for a two-argument
-        ``range``: a counter starts at ``start`` and ``x`` is bound to it,
-        the body runs while ``counter < stop``, and the counter advances by
-        one after it.  The counter is a fresh name of its own rather than
-        ``x`` itself, because the body may reassign ``x``; ``x`` inside the
-        body reads the counter.
-
-        The ``# invariant:`` comment convention is the one a ``while``
-        uses, read off the ``for`` statement's line, and the invariant is
-        translated in the loop's own scope so it can name ``x``.  The
-        counter's increment keeps the same name instead of a fresh one:
-        it is the last statement of the body, so no later statement reads
-        the old value, and the invariant - which names that counter - is
-        preserved by ``counter + 1`` instead of being handed back to
-        itself unchanged.
+        Two iterables are modelled: ``range(..)``, which becomes a guarded
+        loop, and a tuple/list display, whose fixed length lets the loop be
+        unrolled exactly (see :meth:`translate_for_literal`).  Anything else
+        is refused by name rather than approximated.
         """
+        if isinstance(s.iter, (pyast.Tuple, pyast.List)):
+            return self.translate_for_literal(s, scope)
         call = s.iter
         if not (isinstance(call, pyast.Call)
                 and isinstance(call.func, pyast.Name)
                 and call.func.id == "range"):
-            raise ValueError("only `for .. in range(..)` loops are supported")
+            raise ValueError("only `for .. in range(..)` or a tuple/list "
+                             "literal is supported")
         if not isinstance(s.target, pyast.Name):
             raise ValueError("only a simple name as the `for` target is "
                              "supported")
@@ -572,6 +565,14 @@ class _BodyTranslator:
             raise ValueError("`range` with a step is not supported")
         else:
             raise ValueError("`range` takes one to three arguments")
+        # The counter is a fresh name of its own rather than `x` itself,
+        # because the body may reassign `x`; `x` inside the body reads the
+        # counter.  The `# invariant:` comment is translated in the loop's own
+        # scope so it can name `x`.  The increment keeps the counter's name
+        # instead of a fresh one: it is the last statement of the body, so no
+        # later statement reads the old value, and the invariant - which names
+        # the counter - is preserved by `counter + 1` rather than handed back
+        # to itself unchanged.
         counter = self.fresh("for_" + s.target.id)
         inner = dict(scope)
         inner[s.target.id] = Var(counter.name)
@@ -588,7 +589,62 @@ class _BodyTranslator:
         inv = self._while_invariant(s, inner)
         return [Assign(counter.name, start),
                 While(Lt(Var(counter.name), stop), body, inv,
-                      label="line %d" % s.lineno)]
+                      label="line %d" % s.lineno)], scope
+
+    def translate_for_literal(self, s: pyast.For,
+                              scope: Dict[str, Sym],
+                              ) -> Tuple[List, Dict[str, Sym]]:
+        """Unroll ``for x in (e1, ..., en): BODY`` into n copies of BODY.
+
+        The iterable is a tuple/list display, so its length is fixed and the
+        loop is exactly its elements in order.  Each copy binds ``x`` to a
+        fresh SSA name, so a copy reads what the previous one left and an
+        earlier binding is never overwritten; the scope threaded from copy to
+        copy is what makes consecutive iterations see each other's names.
+        The element expressions are translated once, in the scope the loop is
+        entered from: Python evaluates the whole display before the first
+        iteration, so a body that reassigns a name an element mentions must
+        not change that element's value.
+
+        An ``# invariant:`` comment is checked with an ``Assert`` before
+        every copy and once more after the last one.  With the loop gone
+        there is no ``While`` to carry it, and the assert after the last copy
+        is the exit obligation, stated in the state the last iteration leaves.
+        The ``Assert`` rule folds each check into the main obligation under
+        the path condition the preceding copies build, and the discharger
+        proves it there: a check that fails makes the report FAILED, never
+        VERIFIED.  Without an invariant comment the unrolling is still exact
+        (it is not an over-approximation), so nothing is required.
+        """
+        if not isinstance(s.target, pyast.Name):
+            raise ValueError("only a simple name as the `for` target is "
+                             "supported")
+        if s.orelse:
+            raise ValueError("an `else` on a `for` over a tuple/list literal "
+                             "is not supported")
+        elements = s.iter.elts
+        for element in elements:
+            if isinstance(element, pyast.Starred):
+                raise ValueError("a starred element in a `for` literal is "
+                                 "not supported")
+        values = [_translate_expr(element, scope) for element in elements]
+        out: List = []
+        current = dict(scope)
+        for number, value in enumerate(values, start=1):
+            element_var = self.fresh(s.target.id)
+            out.append(Assign(element_var.name, value))
+            inner = dict(current)
+            inner[s.target.id] = element_var
+            for inv in self._invariant_exprs(s, inner):
+                out.append(Assert(inv, "loop invariant (iteration %d)"
+                                  % number))
+            for stmt in s.body:
+                new_stmts, inner = self.translate_stmt(stmt, inner)
+                out.extend(new_stmts)
+            current = inner
+        for inv in self._invariant_exprs(s, current):
+            out.append(Assert(inv, "loop invariant (exit)"))
+        return out, current
 
     def _inject_increment(self, stmts: List, counter: str) -> List:
         """Rewrite every `continue` that belongs to this loop into
@@ -607,20 +663,22 @@ class _BodyTranslator:
                 out.append(s)
         return out
 
-    def _while_invariant(self, s: pyast.stmt, scope) -> Sym:
+    def _invariant_exprs(self, s: pyast.stmt, scope) -> List[Sym]:
         # invariants are attached as comments of the form
         #   # invariant: <expr>   (possibly several)
-        invs = self._annotations(s)
-        if not invs:
+        return [_translate_expr(pyast.parse(text, mode="eval").body, scope)
+                for text in self._annotations(s)]
+
+    def _while_invariant(self, s: pyast.stmt, scope) -> Sym:
+        exprs = self._invariant_exprs(s, scope)
+        if not exprs:
             raise ValueError(
                 "while loops require an explicit invariant comment "
                 "'# invariant: <expr>' (the generator never assumes "
                 "loop properties)")
-        result: Optional[Sym] = None
-        for text in invs:
-            expr = pyast.parse(text, mode="eval").body
-            sym = _translate_expr(expr, scope)
-            result = sym if result is None else And(result, sym)
+        result = exprs[0]
+        for expr in exprs[1:]:
+            result = And(result, expr)
         return result
 
     def _while_variant(self, s: pyast.While, scope) -> Optional[Sym]:

@@ -219,12 +219,37 @@ def test_reducer_default_fuel(red):
     assert red.steps == 0
 
 
-def test_fuel_exhaustion_raises_with_no_expr(stdlib_env):
-    """Running out of fuel raises ReductionError without an expression."""
+def test_fuel_exhaustion_names_the_term_and_the_budget(stdlib_env):
+    """Running out of fuel is a kernel error that says what it was reducing
+    and how much budget it had."""
+    from pylean.kernel import KernelError
+
     red = Reducer(stdlib_env, fuel=2)
-    with pytest.raises(ReductionError, match="fuel") as exc:
+    with pytest.raises(ReductionError, match="fuel exhausted") as exc:
         red.whnf(_add(_num(2), _num(3)))
-    assert exc.value.expr is None
+    err = exc.value
+    assert isinstance(err, KernelError)
+    assert err.kind == "reduction"
+    assert err.expr is not None
+    assert "(budget 2)" in str(err)
+    assert err.expr.to_string() in str(err)
+    assert err.render().startswith("KERNEL ERROR (reduction): ")
+
+
+def test_a_nonterminating_definition_is_a_bounded_kernel_error(stdlib_env):
+    """`a := a` unfolds forever, so the budget -- not the wall clock -- is
+    what stops it.  The test never waits for a real hang: the fuel is tiny
+    and the step count proves the bound."""
+    from pylean.kernel import KernelError
+
+    env = stdlib_env
+    env.add(DefDecl("self_loop", (), Nat, Const("self_loop")))
+    red = Reducer(env, fuel=50)
+    with pytest.raises(KernelError, match="fuel exhausted") as exc:
+        red.whnf(Const("self_loop"))
+    assert "budget 50" in str(exc.value)
+    assert "self_loop" in str(exc.value)
+    assert red.steps == 51
 
 
 def test_fuel_large_enough_succeeds(stdlib_env):

@@ -68,6 +68,15 @@ checker (`KernelError`, kind `meta`), so nothing unproven can slip through.
 | `kernel/recursion.py` | Rejects direct self-reference in definitions; recursion must go through a recursor. |
 | `kernel/certificates.py` | Serialisable `ProofCertificate` plus independent re-validation. |
 
+The environment is append-only and imports are idempotent: admitting a
+declaration that is identical to the one already stored (same class, universe
+parameters, type and value) is a no-op that returns the stored declaration and
+does not bump the version, while a *different* declaration under an existing
+name raises `KernelError` (kind `scope`) naming both.  The module manager
+imports into it repeatedly - a diamond import loads a file once, but the same
+declaration can still arrive twice - so the rule is what keeps a re-import from
+either failing or silently replacing a name.
+
 `TypeChecker.check_proof` is the final gate, and the property it must have --
 it never accepts an ill-typed term -- is pinned by a deterministic fuzz test
 as well as by the hand-written cases: `tests/kernel/test_typecheck_fuzz.py`
@@ -77,6 +86,13 @@ dropped argument, replaced `Pi` domain, renamed binder), and requires every
 mutant to be either rejected by the kernel or definitionally equal to the
 original. A mutant the kernel accepts without being definitionally equal to
 the original fails the test and is printed.
+
+Reduction is fuel-bounded: `Reducer` takes a step budget
+(`DEFAULT_FUEL = 200_000`, far above what the standard-library proofs
+need) and every beta/delta/zeta/iota step spends one unit. Exhaustion
+raises `ReductionError`, a `KernelError` of kind `reduction` that names the
+term being reduced and the budget, so a definition that unfolds forever
+(`a := a`) is a bounded, typed failure instead of a hang.
 
 The trust argument and the specific checks are described in
 [trusted_computing_base.md](trusted_computing_base.md); the type rules are
@@ -226,7 +242,7 @@ dispatch.
 
 | Failure | Behaviour |
 | --- | --- |
-| Reduction fuel exhausted | `ReductionError` |
+| Reduction fuel exhausted | `ReductionError`, a `KernelError` naming the term and the budget |
 | Conversion budget exhausted | reported "not equal" |
 | Unassigned metavariable in a proof term | `KernelError` (kind `meta`) |
 | Tactic bug / impossible goal | `TacticError`, or a kernel rejection |

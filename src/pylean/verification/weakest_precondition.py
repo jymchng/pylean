@@ -168,7 +168,14 @@ def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
     safety conditions (division by zero, index bounds) encountered.
     """
     obligations: List[Tuple[str, Sym]] = []
-    result = _wp_seq(stmts, Q, obligations)
+    # `post` is the function's own postcondition, threaded through the walk
+    # unchanged. A `return` is a terminal statement: its weakest precondition is
+    # the postcondition at that exit, NOT the wp of the statements after it,
+    # which are unreachable from there. Computing it from the running
+    # continuation loses every return but the last (the continuation has already
+    # substituted `__result__` away), which is exactly how an early return could
+    # escape a postcondition or a function invariant.
+    result = _wp_seq(stmts, Q, obligations, None, Q)
     return result, obligations
 
 
@@ -186,11 +193,14 @@ def _live_prefix(stmts: List) -> List:
     return stmts
 
 
-def _wp_seq(stmts: List, Q: Sym, obligations, loop=None) -> Sym:
+def _wp_seq(stmts: List, Q: Sym, obligations, loop=None,
+            post: Sym = None) -> Sym:
+    if post is None:
+        post = Q
     result = Q
     for stmt in reversed(_live_prefix(stmts)):
         mark = len(obligations)
-        result = _wp(stmt, result, obligations, loop)
+        result = _wp(stmt, result, obligations, loop, post)
         # An initialization obligation is stated in the state where its loop
         # is entered.  The statements before that loop are part of that
         # state, so their weakest precondition is pushed into the formula.
@@ -222,7 +232,7 @@ def _bind_wp(name: str, value: Sym, Q: Sym) -> Sym:
     return simplify(subst(Q, {name: value}))
 
 
-def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
+def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
     if isinstance(stmt, Assign):
         return _bind_wp(stmt.name, stmt.value, Q)
 
@@ -244,8 +254,8 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
     if isinstance(stmt, If):
         # Both branches must establish Q under their respective guards:
         # conjoining the branch obligations never drops a branch.
-        then_wp = _wp_seq(stmt.then, Q, obligations, loop)
-        else_wp = _wp_seq(stmt.orelse, Q, obligations, loop)
+        then_wp = _wp_seq(stmt.then, Q, obligations, loop, post)
+        else_wp = _wp_seq(stmt.orelse, Q, obligations, loop, post)
         return simplify(And(Implies(stmt.cond, then_wp),
                             Implies(Not(stmt.cond), else_wp)))
 
@@ -275,7 +285,13 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
         outer = loop.ambient if loop is not None else BoolVal(True)
         ambient = simplify(And(outer, inv))
         inner = _Loop(inv, Q, ambient)
-        body_wp = _wp_seq(stmt.body, inv, obligations, inner)
+        # The body is analysed with the invariant as its own postcondition
+        # (that is what `continue` re-establishes), but `post` is handed down
+        # unchanged as well: a `return` written inside the loop leaves the
+        # *function*, so it is checked against the function postcondition, not
+        # against the invariant it happens to satisfy.
+        body_wp = _wp_seq(stmt.body, inv, obligations, inner, post)
+
         # initialization: the invariant has to hold on entry.  The formula is
         # stated at the loop and `_wp_seq` pushes the preceding statements into
         # it, so it is wp(init, I) and not merely I in the final state.
@@ -311,6 +327,14 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
                         Lt(post, stmt.variant))))
                 obligations.append((_loop_kind("termination variant", stmt),
                                     decrease))
+        # exit: on leaving the loop the state satisfies the invariant and the
+        # negated guard, and that is what has to establish Q.  It is its own
+        # obligation (with the invariant in the premise) because the main
+        # postcondition alone would check Q without assuming I, reporting a
+        # true postcondition as FAILED -- or, if Q were dropped, accepting a
+        # loop whose exit state does not satisfy it.
+        exit_wp = simplify(Implies(And(ambient, Not(stmt.cond)), Q))
+        obligations.append((_loop_kind("loop exit", stmt), exit_wp))
         return simplify(And(inv, Implies(Not(stmt.cond), Q)))
 
     if isinstance(stmt, Assert):
@@ -326,7 +350,10 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
         return simplify(And(stmt.cond, Implies(stmt.cond, Q)))
 
     if isinstance(stmt, Return):
-        return _bind_wp("__result__", stmt.value, Q)
+        # The function's postcondition, not the continuation: see wp().
+        if post is None:
+            post = Q
+        return _bind_wp("__result__", stmt.value, post)
 
     if isinstance(stmt, Fail):
         # The reason is part of the obligation's name: a report that says only

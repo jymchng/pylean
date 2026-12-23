@@ -10,13 +10,16 @@ Supported reduction rules (all of them are part of the trusted kernel):
   inserted for recursive fields).
 
 Every step consumes one unit of *fuel*; exhaustion raises
-:class:`ReductionError` (the kernel fails closed on resource exhaustion).
+:class:`ReductionError`, which is a :class:`KernelError` naming the term and
+the budget (the kernel fails closed on resource exhaustion, and a term that
+grows under reduction is a bounded, typed failure rather than a hang).
 """
 
 from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
+from pylean.kernel.errors import KernelError
 from pylean.kernel.environment import (
     Environment,
     DefDecl,
@@ -42,13 +45,18 @@ from pylean.kernel.universes import substitute_levels
 DEFAULT_FUEL = 200_000
 
 
-class ReductionError(Exception):
+class ReductionError(KernelError):
     """Raised when reduction runs out of fuel or encounters an inconsistent
-    environment."""
+    environment.
+
+    It is a :class:`KernelError` (kind ``reduction``), so callers that catch
+    kernel errors -- and the CLI that renders them -- see an exhausted budget
+    as a typed kernel rejection, while ``except ReductionError`` keeps
+    working for the reduction-specific sites.
+    """
 
     def __init__(self, message: str, expr: Optional[Expr] = None) -> None:
-        super().__init__(message)
-        self.expr = expr
+        super().__init__(message, kind="reduction", expr=expr)
 
 
 class Reducer:
@@ -60,10 +68,13 @@ class Reducer:
         self.steps = 0
 
     # -- fuel -----------------------------------------------------------------
-    def _tick(self) -> None:
+    def _tick(self, expr: Optional[Expr] = None) -> None:
         self.steps += 1
         if self.steps > self.fuel:
-            raise ReductionError("reduction fuel exhausted", None)
+            shown = expr.to_string() if expr is not None else "<term>"
+            raise ReductionError(
+                "reduction fuel exhausted after %d steps (budget %d) while "
+                "reducing %s" % (self.steps, self.fuel, shown), expr)
 
     # -- weak head normal form -------------------------------------------------
     def whnf(self, e: Expr) -> Expr:
@@ -77,19 +88,19 @@ class Reducer:
     def _step(self, e: Expr) -> Optional[Expr]:
         """One reduction step at the head; ``None`` when stuck."""
         if isinstance(e, Let):
-            self._tick()
+            self._tick(e)
             return instantiate(e.body, e.value)          # zeta
 
         if isinstance(e, App):
             head, args = unfold_app(e)
             if isinstance(head, Let):
-                self._tick()
+                self._tick(e)
                 return app_n(instantiate(head.body, head.value), args)
             head_w = self.whnf(head)
             if head_w is not head:
                 return app_n(head_w, args)
             if isinstance(head_w, Lam) and args:
-                self._tick()
+                self._tick(e)
                 return app_n(instantiate(head_w.body, args[0]), args[1:])  # beta
             if isinstance(head_w, Const):
                 return self._step_const_app(head_w, args)
@@ -105,7 +116,7 @@ class Reducer:
         decl = self.env.find(head.name)
 
         if isinstance(decl, DefDecl) and decl.reducible:
-            self._tick()
+            self._tick(app_n(head, args))
             mapping = {name: lv for name, lv in zip(decl.levels, head.levels)}
             from pylean.kernel.expressions import substitute_levels_in_expr
             value = substitute_levels_in_expr(decl.value, mapping)
@@ -131,7 +142,7 @@ class Reducer:
     def _unfold_const(self, c: Const) -> Optional[Expr]:
         decl = self.env.find(c.name)
         if isinstance(decl, DefDecl) and decl.reducible:
-            self._tick()
+            self._tick(c)
             mapping = {name: lv for name, lv in zip(decl.levels, c.levels)}
             from pylean.kernel.expressions import substitute_levels_in_expr
             value = substitute_levels_in_expr(decl.value, mapping)
@@ -180,7 +191,7 @@ class Reducer:
                 + list(index_args) + [field]
             result = App(result, app_n(Const(rec.name, rec_levels),
                                        rec_call_args))
-        self._tick()
+        self._tick(target)
         return result
 
     def _ctor_index_args(self, ctor: ConstructorDecl,

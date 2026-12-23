@@ -783,8 +783,12 @@ def tactic_norm_num() -> None:
     """Normalize closed natural-number arithmetic in the goal, then rfl."""
     from pylean.automation.arithmetic import norm_num_goal
     state = CURRENT.require()
-    if not norm_num_goal(state):
-        raise TacticError("norm_num: nothing to normalize", "norm_num")
+    result = norm_num_goal(state)
+    if not result:
+        # The goal is part of the message: with several obligations the reader
+        # otherwise has to guess which one stopped the tactic.
+        raise TacticError("norm_num: could not close the goal\n" + result.goal,
+                          "norm_num")
     state.record("norm_num")
 
 

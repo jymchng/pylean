@@ -154,6 +154,37 @@ class TestWpSimpleStatements:
         both, both_obl = wp([Return(IntVal(1))] + tail, Q)
         assert both == alone == BoolVal(True)
         assert both_obl == alone_obl == []
+    def test_a_return_in_a_loop_body_is_checked_against_the_function_postcondition(self):
+        """The While rule gives its body the invariant as the loop's own
+        postcondition, but a `return` leaves the *function*: its obligation is
+        the function postcondition. Pinned exactly with a postcondition the
+        returned `1` cannot satisfy - if the return were checked against I, the
+        `c` branch below would be `True` instead of `False`."""
+        I = Le(IntVal(0), Var("i"))
+        cond = Lt(Var("i"), IntVal(2))
+        loop = While(cond, [If(Var("c"), [Return(IntVal(1))], [])], I)
+        _, obligations = wp([loop], Eq(Var("__result__"), IntVal(2)))
+        preserve = [f for label, f in obligations
+                    if label.startswith("loop invariant preservation")]
+        assert preserve == [Implies(
+            And(I, cond),
+            And(Implies(Var("c"), BoolVal(False)),
+                Implies(Not(Var("c")), I)))]
+
+    def test_every_return_is_checked_against_the_postcondition(self):
+        """A `return` is terminal: its wp is the postcondition at that exit,
+        not the wp of the statements after it (which are unreachable from
+        there). Reading the running continuation made every return but the
+        last disappear, because the last one had already substituted
+        `__result__` away - so an early return could not break Q at all."""
+        Q = Eq(Var("__result__"), IntVal(2))
+        result, obligations = wp([Return(IntVal(1)), Return(IntVal(2))], Q)
+        assert result == BoolVal(False)
+        assert obligations == []
+        # and the late return alone does satisfy it, so the failure above is
+        # the first return and not a broken substitution
+        late, _ = wp([Return(IntVal(2))], Q)
+        assert late == BoolVal(True)
 
     def test_assert_requires_condition_and_keeps_it_as_hypothesis(self):
         """wp(assert p, Q) = p and (p -> Q): Q is proved under p."""
@@ -238,9 +269,31 @@ class TestWpWhile:
                      invariant=Eq(Var("x"), IntVal(0)))
         _, obligations = wp([loop], Q)
         assert [kind for kind, _ in obligations] == [
-            "loop invariant initialization", "loop invariant preservation"]
+            "loop invariant initialization", "loop invariant preservation",
+            "loop exit"]
         assert _obligation(obligations, "loop invariant preservation") == Implies(
             And(Eq(Var("x"), IntVal(0)), Var("b")), BoolVal(True))
+
+    def test_exit_obligation_uses_the_invariant(self):
+        """On exit only I and not C are known, and that is the premise."""
+        loop = While(Var("b"), [Assign("x", IntVal(0))],
+                     invariant=Eq(Var("x"), IntVal(0)))
+        _, obligations = wp([loop], Q)
+        assert _obligation(obligations, "loop exit") == Implies(
+            And(Eq(Var("x"), IntVal(0)), Not(Var("b"))), Q)
+
+    def test_nested_exit_obligations_carry_their_own_and_ambient_invariants(self):
+        inner = While(Var("b2"), [], invariant=Var("I2"))
+        outer = While(Var("b1"), [inner], invariant=Var("I1"))
+        _, obligations = wp([outer], Q)
+        exits = [f for k, f in obligations if k.startswith("loop exit")]
+        assert len(exits) == 2
+        # the inner loop exits into the outer body, whose postcondition is I1
+        assert exits[0] == Implies(
+            And(And(Var("I1"), Var("I2")), Not(Var("b2"))), Var("I1"))
+        # the outer loop exits into the function's postcondition
+        assert exits[1] == Implies(
+            And(Var("I1"), Not(Var("b1"))), Q)
 
     def test_invariant_initialization_is_pushed_through_the_prefix(self):
         """wp(i := 0, i >= 0) is what the initialization obligation carries,
@@ -275,7 +328,8 @@ class TestWpWhile:
         _, obligations = wp([loop], Q)
         kinds = [kind for kind, _ in obligations]
         assert kinds == ["loop invariant initialization",
-                         "loop invariant preservation", "termination variant"]
+                         "loop invariant preservation", "termination variant",
+                         "loop exit"]
         decrease = _obligation(obligations, "termination variant")
         assert decrease == Implies(
             And(And(Var("I"), Var("b")),
@@ -305,7 +359,8 @@ class TestWpWhile:
             variant=Var("j"),
         )
         _, obligations = wp([loop], Q)
-        assert obligations[-1] == ("termination variant", BoolVal(False))
+        variants = [f for k, f in obligations if k == "termination variant"]
+        assert variants == [BoolVal(False)]
 
     def test_nested_loops_compose(self):
         inner = While(Var("b2"), [Assign("x", IntVal(0))], invariant=Var("I2"))
@@ -333,7 +388,8 @@ class TestWpBreakContinue:
         loop = While(Var("b"), [Break()], invariant=Var("I"))
         result, obligations = wp([loop], Q)
         assert [k for k, _ in obligations] == [
-            "loop invariant initialization", "loop invariant preservation"]
+            "loop invariant initialization", "loop invariant preservation",
+            "loop exit"]
         assert _obligation(obligations, "loop invariant preservation") == \
             Implies(And(Var("I"), Var("b")), Q)
         assert result == And(Var("I"), Implies(Not(Var("b")), Q))
@@ -344,7 +400,8 @@ class TestWpBreakContinue:
         loop = While(Var("b"), [Continue()], invariant=Var("I"))
         _, obligations = wp([loop], Q)
         assert [k for k, _ in obligations] == [
-            "loop invariant initialization", "loop invariant preservation"]
+            "loop invariant initialization", "loop invariant preservation",
+            "loop exit"]
         assert _obligation(obligations, "loop invariant preservation") == \
             Implies(And(Var("I"), Var("b")), Var("I"))
 

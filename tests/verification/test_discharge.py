@@ -7,7 +7,13 @@ that drive it.
 
 import pytest
 
-from pylean.verification.discharge import _is_trivially_valid, default_discharger
+from pylean import solvers
+from pylean.verification.discharge import (
+    _is_trivially_valid,
+    default_discharger,
+    smt_of,
+    solver_discharger,
+)
 from pylean.verification.semantics import (
     And,
     BoolVal,
@@ -21,6 +27,7 @@ from pylean.verification.semantics import (
     Not,
     Or,
     Var,
+    to_string,
 )
 
 X, Y = Var("x"), Var("y")
@@ -56,7 +63,20 @@ class TestDefaultDischarger:
         status, detail, _ = default_discharger(Eq(X, IntVal(3)))
         assert status == "FAILED"
         assert detail.startswith("not discharged automatically")
-        assert detail.endswith("certificate is required)")
+
+    def test_a_failed_obligation_names_the_goal_it_could_not_discharge(self):
+        """The FAILED reason carries the goal, so a report with several
+        obligations says which one stopped the checker - and the status is
+        FAILED, never VERIFIED."""
+        formula = Eq(X, IntVal(3))
+        status, detail, _ = default_discharger(formula)
+        assert status == "FAILED"
+        assert detail.endswith("for goal: " + to_string(formula)), detail
+
+    def test_a_verified_obligation_is_unaffected(self):
+        status, detail, _ = default_discharger(Eq(X, X))
+        assert status == "VERIFIED"
+        assert "for goal:" not in detail
 
     def test_nonzero_division_is_not_discharged(self):
         """Guard obligations like not (y == 0) stay FAILED -- the checker
@@ -164,3 +184,72 @@ class TestIsTriviallyValid:
         assert _is_trivially_valid(BoolVal(True), Not(Eq(X, Y))) is False
         assert _is_trivially_valid(BoolVal(True), ListElem("xs", IntVal(0))) is False
         assert _is_trivially_valid(BoolVal(True), Mod(X, Y)) is False
+
+
+# ---------------------------------------------------------------------------
+# the SMT-LIB encoding and the solver discharger
+# ---------------------------------------------------------------------------
+
+class TestSmtEncoding:
+    def test_arithmetic_and_comparisons(self):
+        e = Implies(Le(IntVal(0), X), Le(IntVal(0), X + IntVal(1)))
+        assert smt_of(e) == (
+            "(declare-const x Int)\n"
+            "(assert (=> (<= 0 x) (<= 0 (+ x 1))))\n"
+            "(check-sat)")
+
+    def test_a_negative_literal_is_a_negated_constant(self):
+        assert "(assert (= x (- 1)))" in smt_of(Eq(X, IntVal(-1)))
+
+    def test_every_free_variable_is_declared_once(self):
+        script = smt_of(Eq(X + Y, Y))
+        assert script.count("(declare-const x Int)") == 1
+        assert script.count("(declare-const y Int)") == 1
+
+    def test_list_operations_are_outside_the_fragment(self):
+        assert smt_of(Eq(ListElem("xs", X), IntVal(0))) is None
+
+
+class TestSolverDischarger:
+    def _backends(self, monkeypatch, answer):
+        calls = []
+
+        def stub(script):
+            calls.append(script)
+            return answer
+
+        monkeypatch.setattr(solvers, "_BACKENDS", {"stub": stub})
+        return calls
+
+    def test_unsat_names_the_backend_and_the_reason(self, monkeypatch):
+        self._backends(monkeypatch, "unsat")
+        status, detail, axioms = solver_discharger(Eq(X, IntVal(3)))
+        assert status == "UNVERIFIED (solver: stub)"
+        assert "unsat" in detail
+        assert "no certificate reconstruction" in detail
+        assert axioms == []
+
+    def test_sat_stays_failed_with_a_counterexample_reason(self, monkeypatch):
+        self._backends(monkeypatch, "sat")
+        status, detail, _ = solver_discharger(Eq(X, IntVal(3)))
+        assert status == "FAILED"
+        assert "counterexample" in detail
+
+    def test_no_answer_keeps_the_default_wording(self, monkeypatch):
+        self._backends(monkeypatch, None)
+        assert solver_discharger(Eq(X, IntVal(3))) == default_discharger(
+            Eq(X, IntVal(3)))
+
+    def test_a_kernel_verified_obligation_never_reaches_a_solver(
+            self, monkeypatch):
+        calls = self._backends(monkeypatch, "unsat")
+        status, detail, _ = solver_discharger(Eq(X, X))
+        assert status == "VERIFIED"
+        assert detail == "linear identity over Nat (kernel-checked)"
+        assert calls == []
+
+    def test_a_formula_outside_the_fragment_never_reaches_a_solver(
+            self, monkeypatch):
+        calls = self._backends(monkeypatch, "unsat")
+        solver_discharger(Eq(ListElem("xs", X), IntVal(0)))
+        assert calls == []

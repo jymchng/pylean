@@ -85,6 +85,26 @@ pylean check cycle_a.py
 ERROR: circular import detected: /tmp/nova/cycle_a.py -> /tmp/nova/cycle_b.py -> /tmp/nova/cycle_a.py
 ```
 
+`--timeout SECONDS` bounds the check of each file. A file still being
+checked when the bound expires is stopped and reported as a timeout -
+a status, not a crash:
+
+```bash
+pylean check hard.py --timeout 5
+```
+
+```
+TIMEOUT: checking stopped after 5s
+```
+
+The line goes to standard error (prefixed with the file name when several
+paths are given), the exit status is 1 like any other failed file, and the
+remaining files are still checked. With `--json` the document has
+`"ok": false` and its `error` field starts with `TIMEOUT:`. The flag is
+optional and a check without it is unbounded, as before; `SECONDS` must be
+positive. On a platform without `SIGALRM` the flag is reported as an
+`ERROR:` rather than silently ignored.
+
 A diamond is not a cycle: when `a` imports `b` and `c` and both import
 `d`, `d` is executed once and the second import reuses the loaded module.
 
@@ -451,7 +471,7 @@ pylean normalize "2 + 3"
 
 Unparseable input prints `could not parse the expression` and exits 1.
 
-## `pylean verify-program FILE [--json]`
+## `pylean verify-program FILE... [--json]`
 
 Imports a Python file, finds functions decorated with `@contract`, and
 verifies them:
@@ -509,7 +529,14 @@ same exit status in both modes.
 A file with no `@contract` functions prints
 `no @contract functions found in FILE`.
 
-### `pylean verify-program FILE --json`
+`FILE` may be several files, or a directory, which is expanded
+recursively to its sorted `*.py` files -- the same expansion `check`
+uses. Every file is processed even when one fails, and the exit status is
+1 when any file has an unresolved obligation. With more than one file,
+each file's human output is prefixed by a `== path` header, and a missing
+path is reported as `ERROR loading PATH: ...` rather than a traceback.
+
+### `pylean verify-program FILE... --json`
 
 With `--json` the command prints the verification result as JSON instead
 of the rendered report: one object per `@contract` function, each with the
@@ -539,6 +566,10 @@ The fields are:
 | `verified` | `true` when every obligation of that function was discharged |
 | `obligations` | One `{kind, status, formula}` object per obligation; `status` is `VERIFIED` or `FAILED` |
 
+With several files, `--json` prints one document per file, in the order
+given (or the sorted directory order), the same concatenated-document
+stream `check --json` produces.
+
 The exit status is unchanged by `--json` -- it follows the table above:
 0 only for `VERIFIED`, 1 for `PARTIALLY VERIFIED` (including solver-only
 evidence), `FAILED`, a file that cannot be loaded or a function that
@@ -548,7 +579,7 @@ and no JSON document is printed, exactly as `report --json` behaves.
 Without `--json` the human-readable report above is printed byte for
 byte.
 
-## `pylean report FILE [--json]`
+## `pylean report FILE... [--json]`
 
 The same verification run with a machine-readable output option:
 
@@ -573,7 +604,10 @@ pylean report increment.py --json
 ```
 
 Without `--json` it prints the same human-readable report as
-`verify-program`. The exit status is the same table for both commands and
+`verify-program`, and it accepts the same arguments: several files or a
+directory, one JSON document per file with `--json`, a `== path` header
+per file when more than one is given, and exit status 1 when any file has
+an unresolved obligation. The exit status is the same table for both commands and
 both modes: 0 only for `VERIFIED`, 1 for `PARTIALLY VERIFIED`, `FAILED`, a
 load error or a function the verifier cannot analyse.
 

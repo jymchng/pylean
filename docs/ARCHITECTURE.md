@@ -144,9 +144,12 @@ of the whole block, and an induction hypothesis for a field of another member
 typed by that member's motive, so `Even.rec`'s `succ` case is
 `(o : Odd) -> motive_Odd o -> motive_Even (Even.succ o)` and a `to_nat` by
 mutual recursion over the pair reduces `Even.succ (Odd.succ Even.zero)` to
-`2`. The principle is generated for a block whose members have no parameters
-or indices (a block with them keeps the per-member recursors for now), and its
-type is kernel-checked before it is installed, like any recursor's.
+`2`. The principle is generated for a block whose members share one parameter
+telescope - it is abstracted once, and a cross-member IH carries it, so
+`Box A`/`Box2 A` eliminate with `A` shared - and have no indices: an indexed
+mutual block is refused by name, because index arguments are not remapped
+across members yet. Its type is kernel-checked before it is installed, like any
+recursor's.
 
 `Environment.copy()` is an independent environment: the declaration map, the
 per-kind index, the cached sorted name list, the simp-lemma list, the module

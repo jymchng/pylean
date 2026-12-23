@@ -151,6 +151,13 @@ index in a `Pi` domain, one under a lambda binder and the well-scoped control;
 `tests/cli/test_certificate_verify.py` pins the same rejection through
 `certificate-verify`, where the term arrives from a JSON document.
 
+A local context is innermost-first and may hold one name twice, so with
+`n : Nat` then `n : Bool`, `Var(0)` is the `Bool`, `get(i)` indexes that order
+and `find(name)` returns the innermost declaration of the name;
+`tests/kernel/test_context_shadowing.py` pins both lookups (three-times
+shadowed included), the types the checker assigns through them, and the
+`KernelError` a past-the-end index gets.
+
 Reduction is fuel-bounded: `Reducer` takes a step budget
 (`DEFAULT_FUEL = 200_000`, far above what the standard-library proofs
 need) and every beta/delta/zeta/iota step spends one unit. Exhaustion

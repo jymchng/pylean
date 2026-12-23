@@ -1412,3 +1412,50 @@ def test_json_obligations_of_a_non_loop_function_have_no_line(tmp_path, capsys):
     obligations = json.loads(capsys.readouterr().out)[0]["obligations"]
     assert obligations
     assert all(o["loop_line"] is None for o in obligations)
+
+
+def test_search_results_are_sorted_by_name(capsys):
+    """The names come out in sorted order, in both modes."""
+    assert main(["search", "mul"]) == 0
+    human = capsys.readouterr().out.splitlines()[:-1]
+    assert human == sorted(human)
+
+    assert main(["search", "mul", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    names = [entry["name"] for entry in payload]
+    assert names == sorted(names)
+    assert names == human
+
+
+def _env_declaring(order):
+    """A fresh environment declaring ``order`` (an AxiomDecl per name)."""
+    from pylean.kernel import AxiomDecl, Environment, Sort, level_zero
+    env = Environment()
+    for name in order:
+        env.add(AxiomDecl(name, (), Sort(level_zero()), ""))
+    return env
+
+
+def test_search_order_does_not_depend_on_insertion_order(monkeypatch, capsys):
+    """Two environments holding the same names, built in opposite orders,
+    print the same. The canonical order comes from the environment's sorted
+    name list, not from the dict's insertion order."""
+    from pylean import api
+
+    orders = (["beta", "alpha", "gamma"], ["gamma", "beta", "alpha"])
+    outputs = []
+    for order in orders:
+        monkeypatch.setattr(api, "_DEFAULT_ENV", _env_declaring(order))
+        assert main(["search", "a"]) == 0
+        outputs.append(capsys.readouterr().out)
+    assert outputs[0] == outputs[1]
+    assert outputs[0] == "alpha\nbeta\ngamma\n(3 match(es))\n"
+
+    json_outputs = []
+    for order in orders:
+        monkeypatch.setattr(api, "_DEFAULT_ENV", _env_declaring(order))
+        assert main(["search", "a", "--json"]) == 0
+        json_outputs.append(capsys.readouterr().out)
+    assert json_outputs[0] == json_outputs[1]
+    assert [e["name"] for e in json.loads(json_outputs[0])] == \
+        ["alpha", "beta", "gamma"]

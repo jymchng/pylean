@@ -26,9 +26,10 @@ definitions: a mutation such as ``Not``'s domain ``A -> Bool -> False`` is a
 well-typed but different type, which the kernel rightly accepts.  That is a
 property of the mutation, not a soundness bug, so the corpus is the proofs.
 
-The run is deterministic: a fixed seed drives a fixed number of mutations,
-so a failure reproduces exactly, and the count is small enough to finish in
-well under a second.
+The run is deterministic: each declaration's mutations come from a stream
+seeded by the run seed and its name, so a failure reproduces exactly and a
+new declaration does not reshuffle the others; the count is small enough to
+finish in well under a second.
 """
 
 import random
@@ -47,9 +48,12 @@ from pylean.kernel import (
 )
 from pylean.kernel.environment import TheoremDecl
 
-# The seed and the mutation count are fixed so a failure is reproducible.
+# The seed and the per-declaration mutation count are fixed so a failure is
+# reproducible. Each declaration draws from its own stream, seeded by the run
+# seed and the declaration's name, so adding a theorem to the standard library
+# adds its mutants without reshuffling every other declaration's.
 SEED = 20240617
-MUTATIONS = 400
+MUTANTS_PER_DECL = 6
 
 
 # ---------------------------------------------------------------------------
@@ -168,8 +172,8 @@ def _short(e, limit=400):
     return text if len(text) <= limit else text[:limit] + "..."
 
 
-def _run_fuzz(env, seed=SEED, count=MUTATIONS):
-    """Mutate ``count`` proof terms and return the outcome counts.
+def _run_fuzz(env, seed=SEED, per_decl=MUTANTS_PER_DECL):
+    """Mutate ``per_decl`` times each proof term and return the outcome counts.
 
     Fails (with the offending mutant in the message) if the kernel accepts a
     mutant that is not definitionally equal to the original.
@@ -186,43 +190,56 @@ def _run_fuzz(env, seed=SEED, count=MUTATIONS):
     for d in proofs:
         tc.check_proof(d.value, d.type)
 
-    rng = random.Random(seed)
     stats = {"rejected": 0, "accepted_defeq": 0, "accepted_unsound": 0}
-    for i in range(count):
-        decl = proofs[rng.randrange(len(proofs))]
-        mutant, description = _mutate(decl.value, rng, const_names)
-        try:
-            tc.check_proof(mutant, decl.type)
-        except (KernelError, IndexError):
-            # KernelError is a kernel rejection; IndexError is the documented
-            # structured error for a Var index outside the local context.
-            stats["rejected"] += 1
-            continue
-        if tc.is_def_eq(mutant, decl.value):
-            stats["accepted_defeq"] += 1
-            continue
-        stats["accepted_unsound"] += 1
-        raise AssertionError(
-            "mutant #%d (seed %d) was accepted but is not definitionally "
-            "equal to the original\n"
-            "  declaration: %s\n"
-            "  mutation:    %s\n"
-            "  mutant:      %s\n"
-            "  original:    %s"
-            % (i, seed, decl.name, description, _short(mutant),
-               _short(decl.value)))
+    for decl in proofs:
+        # One stream per declaration: a string seed is hashed by
+        # random.seed deterministically (sha512), and the name makes the
+        # stream independent of the corpus size.
+        rng = random.Random("%d:%s" % (seed, decl.name))
+        for i in range(per_decl):
+            mutant, description = _mutate(decl.value, rng, const_names)
+            try:
+                tc.check_proof(mutant, decl.type)
+            except (KernelError, IndexError):
+                # KernelError is a kernel rejection; IndexError is the
+                # documented structured error for a Var index outside the
+                # local context.
+                stats["rejected"] += 1
+                continue
+            if tc.is_def_eq(mutant, decl.value):
+                stats["accepted_defeq"] += 1
+                continue
+            stats["accepted_unsound"] += 1
+            raise AssertionError(
+                "mutant #%d of %s (seed %d) was accepted but is not "
+                "definitionally equal to the original\n"
+                "  declaration: %s\n"
+                "  mutation:    %s\n"
+                "  mutant:      %s\n"
+                "  original:    %s"
+                % (i, decl.name, seed, decl.name, description,
+                   _short(mutant), _short(decl.value)))
     return stats
+
+
+def _mutant_count(env):
+    """How many mutants the sweep runs: one stream per theorem proof term."""
+    proofs = [env.find(n) for n in sorted(env.decl_names())]
+    proofs = [d for d in proofs
+              if isinstance(d, TheoremDecl) and d.value is not None]
+    return len(proofs) * MUTANTS_PER_DECL
 
 
 def test_kernel_never_accepts_an_ill_typed_mutation(stdlib_env):
     """Every mutant is rejected, or accepted and definitionally equal."""
     stats = _run_fuzz(stdlib_env)
+    total = _mutant_count(stdlib_env)
     print("kernel fuzz: %d mutants (seed %d): %d rejected, "
           "%d accepted and definitionally equal, %d accepted and not equal"
-          % (MUTATIONS, SEED, stats["rejected"], stats["accepted_defeq"],
+          % (total, SEED, stats["rejected"], stats["accepted_defeq"],
              stats["accepted_unsound"]))
     assert stats["accepted_unsound"] == 0
-    assert stats["rejected"] + stats["accepted_defeq"] == MUTATIONS
+    assert stats["rejected"] + stats["accepted_defeq"] == total
     # The alpha-renamings must exercise the accepted-and-equal branch: a
     # sweep where nothing is ever accepted would not prove the comparison.
     assert stats["accepted_defeq"] > 0

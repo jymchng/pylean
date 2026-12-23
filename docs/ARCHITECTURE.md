@@ -112,24 +112,33 @@ maps the induction hypothesis through ``List.rec``, so the case for
 (ih_children : (C : Sort u) -> ((h : Tree) -> motive h -> C -> C) -> C -> C)
 ```
 
-instead of a bare recursive IH.  `tests/kernel/test_nested_inductive.py`
-declares it, pins that IH type in the recursor's type (which is
+instead of a bare recursive IH.  ``Option`` is supported the same way
+(through ``Option.rec``), and `tests/kernel/test_nested_inductive.py`
+declares both, pins that IH type in the recursor's type (which is
 kernel-checked before installation), and asserts by definitional equality
-that ``size (node [child])`` is ``1 + size child`` and ``size (node [])`` is
+that ``size (node [child])`` and ``size (node (some child))`` are
+``1 + size child`` while ``size (node [])`` and ``size (node none)`` are
 ``1``.
 
-The general boundary is named rather than guessed: only ``List`` is mapped.
-Another container (``Vec Tree n``) is refused with
+The container check is one table (`_NESTED_CONTAINERS` in
+`kernel/inductives.py`): an entry names the container, its parameter count and
+constructor shape, and the `Reducer` fold method that builds its value at
+iota.  Adding a container is one entry plus that method, not an if-chain.
+
+The general boundary is named rather than guessed: only the containers in
+that table are mapped.  Another container (``Vec Tree n``) is refused with
 ``nested recursive occurrence of Tree inside Vec is not supported; only List
-nests``; a nested occurrence of an *indexed* inductive, and a nested member
-of a mutual block, are refused too; and a negative nested occurrence stays a
-``PositiveOccurrenceError``.  `List Nat -> Tree` and a direct `Tree -> Tree`
-are accepted as controls.  The reason is that a nested IH needs the
-container's own mapped recursor - for ``List`` it is ``List.rec`` with the
-motive ``fun _ => C`` and the step ``f h (rec h) ih`` - and the generator
-builds that shape for ``List`` only; any other container would need its own.
-The fold is built from the standard ``List`` (one parameter, ``List.nil`` and
-``List.cons``), which is checked before the recursor is installed.
+and Option nest (an indexed container's index is not remapped through the
+fold)``; a nested occurrence of an *indexed* inductive, and a
+nested member of a mutual block, are refused too; and a negative nested
+occurrence stays a ``PositiveOccurrenceError``.  `List Nat -> Tree` and a
+direct `Tree -> Tree` are accepted as controls.  The reason is that a nested
+IH needs the container's own mapped recursor - for ``List`` it is ``List.rec``
+with the motive ``fun _ => C`` and the step ``f h (rec h) ih``, for ``Option``
+``Option.rec`` with ``f a (rec a) z`` - and the generator builds that shape
+only for the containers it knows; an indexed container would need its index
+remapped through the mapped recursor as well.  The container's standard shape
+is checked before the recursor is installed.
 
 The recursor's iota rule is pinned by `tests/kernel/test_recursor_iota.py`
 for *parameterised* inductives, where the motive is a function of the

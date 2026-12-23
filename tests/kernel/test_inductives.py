@@ -89,7 +89,7 @@ def test_nested_occurrence_rejected():
                           [("Nested.mk", ctor)], level_one())
     assert str(excinfo.value) == (
         "constructor Nested.mk: nested recursive occurrence of Nested inside "
-        "Maybe is not supported; only List nests")
+        "Maybe is not supported; only List and Option nest")
 
 
 def test_positive_recursive_field_accepted():

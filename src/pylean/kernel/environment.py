@@ -87,6 +87,15 @@ class ConstructorDecl(Declaration):
         # mentions the inductive type itself; these receive induction
         # hypotheses in the recursor
         self.recursive_fields = tuple(recursive_fields)
+        # positions whose type is another member of the same mutual block,
+        # with that member's name: the mutual elimination principle gives each
+        # one an induction hypothesis typed by that member's motive.  Empty
+        # for every ordinary inductive.
+        self.mutual_fields: Tuple[Tuple[int, str], ...] = ()
+        # position among the block's methods, when this constructor belongs to
+        # a mutual block (-1 otherwise): `index` is the position among its own
+        # inductive's constructors, which is not the block's.
+        self.mutual_index: int = -1
 
     def field_count(self) -> int:
         """Number of non-parameter fields (from the stored type)."""

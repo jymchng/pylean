@@ -164,10 +164,12 @@ class Reducer:
                 % (rec.name, ctor_head.name, ctor_decl.induct), target)
 
         num_params = rec.num_params
+        num_motives = rec.num_motives
         num_ctors = rec.num_ctors
         params = args[:num_params]
-        motive = args[num_params]
-        methods = args[num_params + 1: num_params + 1 + num_ctors]
+        motives = args[num_params: num_params + num_motives]
+        methods = args[num_params + num_motives:
+                       num_params + num_motives + num_ctors]
 
         if len(ctor_args) < num_params:
             raise ReductionError(
@@ -177,8 +179,13 @@ class Reducer:
         fields = ctor_args[num_params:]
 
         # the method of this constructor, applied to all fields first and
-        # then to the recursive calls of the recursive fields (Lean layout)
-        method = methods[ctor_decl.index]
+        # then to the recursive calls of the recursive fields (Lean layout).
+        # `mutual_index` is the method's position in the block's method list;
+        # for an ordinary recursor it is unset and `index` is that position.
+        method_index = ctor_decl.mutual_index
+        if method_index < 0:
+            method_index = ctor_decl.index
+        method = methods[method_index]
         rec_levels = head.levels
         index_args = self._ctor_index_args(ctor_decl, ctor_args)
 
@@ -187,9 +194,18 @@ class Reducer:
             result = App(result, field)
         for pos in ctor_decl.recursive_fields:
             field = fields[pos]
-            rec_call_args = list(params) + [motive] + list(methods) \
+            rec_call_args = list(params) + list(motives) + list(methods) \
                 + list(index_args) + [field]
             result = App(result, app_n(Const(rec.name, rec_levels),
+                                       rec_call_args))
+        # A field of another member of the mutual block: its induction
+        # hypothesis is the recursive result of that member's own recursor,
+        # applied to the same motives and methods.
+        for pos, member in ctor_decl.mutual_fields:
+            field = fields[pos]
+            rec_call_args = list(params) + list(motives) + list(methods) \
+                + [field]
+            result = App(result, app_n(Const(member + ".rec", rec_levels),
                                        rec_call_args))
         self._tick(target)
         return result

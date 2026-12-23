@@ -15,10 +15,12 @@ trust:
 * each member gets a recursor that computes on its constructors, asserted by
   definitional equality rather than by "it reduced".
 
-The *mutual* elimination principle is not generated yet: a field of another
-member is an ordinary argument to the recursor's case, without an induction
-hypothesis, and ``test_the_other_member_gets_no_induction_hypothesis`` records
-that as the remaining step (docs/ARCHITECTURE.md says the same).
+The *mutual* elimination principle is generated for a block without parameters
+or indices: ``Even.rec`` carries a motive for both members, an induction
+hypothesis for an ``Odd`` field (typed by the ``Odd`` motive), and a case for
+every constructor of the block. ``to_nat`` by mutual recursion over the pair
+then reduces ``Even.succ (Odd.succ Even.zero)`` to ``2``, which the tests below
+assert by definitional equality.
 """
 
 import pytest
@@ -64,71 +66,85 @@ def env() -> Environment:
     return env
 
 
-def _even_rec(env, major, case_zero, case_succ):
-    """Eliminate an Even with the motive ``fun _ => Nat``."""
-    return app_n(Const("Even.rec", (level_one(),)),
-                 [Lam("e", EVEN, NAT), case_zero, case_succ, major])
+def _to_nat_recursors(env):
+    """The motives and cases of `to_nat` over the pair: each constructor adds 1."""
+    me = Lam("e", EVEN, NAT)
+    mo = Lam("o", ODD, NAT)
+    case_zero = Const("Nat.zero")
+    case_even = Lam("o", ODD, Lam("ih", NAT, App(Const("Nat.succ"), Var(0))))
+    case_odd = Lam("e", EVEN, Lam("ih", NAT, App(Const("Nat.succ"), Var(0))))
+    return (me, mo, case_zero, case_even, case_odd)
+
+
+def _eliminate(env, member, major, cases=None):
+    """Eliminate `major` with the `to_nat` motives and cases."""
+    me, mo, case_zero, case_even, case_odd = cases or _to_nat_recursors(env)
+    rec = Const(member + ".rec", (level_one(),))
+    return app_n(rec, [me, mo, case_zero, case_even, case_odd, major])
 
 
 # ---------------------------------------------------------------------------
-# the block
+# the mutual elimination principle
 # ---------------------------------------------------------------------------
 
 
-def test_the_block_declares_every_member_and_their_recursors(env):
-    for name in ("Even", "Even.zero", "Even.succ", "Even.rec",
-                 "Odd", "Odd.succ", "Odd.rec"):
-        assert env.has(name), name
+def test_the_even_recursor_carries_a_motive_for_both_members(env):
+    text = env.get("Even.rec").type.to_string()
+    assert "(motive_Even : (__t : Even) -> Sort u)" in text
+    assert "(motive_Odd : (__t : Odd) -> Sort u)" in text
 
 
-# ---------------------------------------------------------------------------
-# the recursors compute
-# ---------------------------------------------------------------------------
+def test_an_odd_field_gets_an_induction_hypothesis(env):
+    """The difference from the per-member recursor: Even.succ's Odd field is
+    typed by the Odd motive in the IH."""
+    text = env.get("Even.rec").type.to_string()
+    assert "(case_Even_succ : (o : Odd) -> (ih_o : (motive_Odd o)) -> (motive_Even (Even.succ o)))" in text
+    # ... and the other direction, on Odd's recursor.
+    odd_text = env.get("Odd.rec").type.to_string()
+    assert "(ih_e : (motive_Even e))" in odd_text
 
 
-def test_even_recursor_computes_on_each_constructor(env):
+def test_to_nat_reduces_a_nested_even_succ_to_two(env):
+    """`to_nat (Even.succ (Odd.succ Even.zero))` is 2, by definitional equality:
+    the IH of the Odd field is the recursive result on it."""
+    expr = App(Const("Even.succ"), App(Const("Odd.succ"), Const("Even.zero")))
+    term = _eliminate(env, "Even", expr)
+    assert TypeChecker(env).infer(term) == NAT
     conv = Converter(env)
-    odd = App(Const("Odd.succ"), Const("Even.zero"))
-    # Even.rec ... Even.zero is the zero case ...
-    assert conv.is_def_eq(_even_rec(env, Const("Even.zero"),
-                                    Const("Nat.zero"), Lam("o", ODD, NAT)),
+    one = App(Const("Nat.succ"), Const("Nat.zero"))
+    two = App(Const("Nat.succ"), one)
+    assert conv.is_def_eq(term, two)
+    assert not conv.is_def_eq(term, one)
+    assert not conv.is_def_eq(term, Const("Nat.zero"))
+
+
+def test_to_nat_reduces_on_each_base_case(env):
+    conv = Converter(env)
+    assert conv.is_def_eq(_eliminate(env, "Even", Const("Even.zero")),
                           Const("Nat.zero"))
-    # ... and Even.rec ... (Even.succ o) is the succ case applied to o.
-    case_succ = Lam("o", ODD, App(Const("Nat.succ"), Const("Nat.zero")))
-    assert conv.is_def_eq(_even_rec(env, App(Const("Even.succ"), odd),
-                                    Const("Nat.zero"), case_succ),
-                          App(case_succ, odd))
-    assert conv.is_def_eq(_even_rec(env, App(Const("Even.succ"), odd),
-                                    Const("Nat.zero"), case_succ),
+    assert conv.is_def_eq(_eliminate(env, "Odd",
+                                     App(Const("Odd.succ"), Const("Even.zero"))),
                           App(Const("Nat.succ"), Const("Nat.zero")))
 
 
-def test_odd_recursor_computes_on_its_constructor(env):
-    conv = Converter(env)
-    even = Const("Even.zero")
-    term = app_n(Const("Odd.rec", (level_one(),)),
-                 [Lam("o", ODD, NAT), Lam("e", EVEN, NAT),
-                  App(Const("Odd.succ"), even)])
-    assert conv.is_def_eq(term, App(Lam("e", EVEN, NAT), even))
-
-
-def test_the_other_member_gets_no_induction_hypothesis(env):
-    """The remaining step, recorded rather than hidden: Even.rec's succ case
-    takes the Odd field and nothing about it - no induction hypothesis - so a
-    function by mutual recursion over the pair cannot be defined yet."""
-    ty = env.get("Even.rec").type
-    # peel motive and case_zero: the next binder is case_succ
-    for arg in (Lam("e", EVEN, NAT), Const("Nat.zero")):
-        assert isinstance(ty, Pi), ty.to_string()
-        ty = instantiate(ty.codomain, arg)
-    # ty is now the binder `(case_succ : ...)`; its domain is
-    # (o : Odd) -> motive (Even.succ o) - one binder for the field and no
-    # second one for an induction hypothesis.
-    assert isinstance(ty, Pi)
-    succ_ty = ty.domain
-    assert isinstance(succ_ty, Pi)
-    assert succ_ty.domain == ODD
-    assert not isinstance(succ_ty.codomain, Pi), succ_ty.codomain.to_string()
+def test_a_half_style_definition_type_checks(env):
+    """A `half` motive over the pair: `Even` is the one that halves exactly."""
+    # motive_Even e := Nat, motive_Odd o := Nat; each constructor adds one to
+    # the count of its field, so this is the same shape as to_nat - what the
+    # test pins is that a two-motive elimination is accepted by the kernel.
+    me = Lam("e", EVEN, NAT)
+    mo = Lam("o", ODD, NAT)
+    case_zero = Const("Nat.zero")
+    case_even = Lam("o", ODD, Lam("ih", NAT, App(Const("Nat.succ"), Var(0))))
+    case_odd = Lam("e", EVEN, Lam("ih", NAT, App(Const("Nat.succ"), Var(0))))
+    rec = Const("Even.rec", (level_one(),))
+    term = app_n(rec, [me, mo, case_zero, case_even, case_odd,
+                       App(Const("Even.succ"),
+                           App(Const("Odd.succ"), Const("Even.zero")))])
+    assert Converter(env).is_def_eq(term, App(Const("Nat.succ"),
+                                             App(Const("Nat.succ"),
+                                                 Const("Nat.zero"))))
+    assert TypeChecker(env).infer(term) == NAT
 
 
 # ---------------------------------------------------------------------------

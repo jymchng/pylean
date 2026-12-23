@@ -139,11 +139,14 @@ in every field, so `Odd -> Even` is a positive field while
 block installed, so the environment is left exactly as it was and a
 half-declared block is never observable (the same rollback now also removes a
 recursor, which the single-inductive path used to leave behind). Each member
-gets the ordinary recursor for its own constructors, where a field of another
-member is an ordinary argument: `Even.rec`'s `succ` case receives the `Odd`
-field but no induction hypothesis for it. The *mutual* elimination principle -
-one motive per member, eliminating the pair together, which is what a
-`half`/`to_nat` function by mutual recursion needs - is the remaining step.
+gets the block's eliminator: one motive per member, one case per constructor
+of the whole block, and an induction hypothesis for a field of another member
+typed by that member's motive, so `Even.rec`'s `succ` case is
+`(o : Odd) -> motive_Odd o -> motive_Even (Even.succ o)` and a `to_nat` by
+mutual recursion over the pair reduces `Even.succ (Odd.succ Even.zero)` to
+`2`. The principle is generated for a block whose members have no parameters
+or indices (a block with them keeps the per-member recursors for now), and its
+type is kernel-checked before it is installed, like any recursor's.
 
 `Environment.copy()` is an independent environment: the declaration map, the
 per-kind index, the cached sorted name list, the simp-lemma list, the module

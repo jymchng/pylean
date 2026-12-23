@@ -369,6 +369,9 @@ def declare_mutual_inductives(env: Environment,
                                 kind="positivity", expr=fty)
                     field_pos += 1
                     ty = ty.codomain
+        # -- 5. the mutual elimination principle --------------------------------
+        if _mutual_elim_supported(members):
+            _install_mutual_recursors(env, members, added)
     except BaseException:
         # fail closed: a block is all or nothing
         for decl in reversed(added):
@@ -640,6 +643,179 @@ def _build_recursor_type(ind_name: str,
                           + [telescope.ref("self")])
     rec_type = build_pi(binders, body)
     return rec_type, rec_levels
+
+
+# ---------------------------------------------------------------------------
+# the mutual elimination principle
+# ---------------------------------------------------------------------------
+
+def _mutual_elim_supported(members: List[MutualInductive]) -> bool:
+    """Whether the mutual elimination principle is generated for this block.
+
+    Two ingredients are not generalized yet, so a block using either keeps its
+    per-member recursors: parameter and index arguments have to be remapped
+    across members, and every member's recursor has to share one level tuple
+    for a cross call to be spelled with the applied recursor's levels.
+    """
+    first = members[0]
+    for m in members:
+        if len(m.params) > 0 or len(m.indices) > 0:
+            return False
+        if m.levels != first.levels:
+            return False
+    return True
+
+
+def _direct_member_field(fty: Expr, member_names: List[str]) -> str:
+    """The member whose type a field is exactly, or ""."""
+    if isinstance(fty, Const):
+        for n in member_names:
+            if fty.name == n:
+                return n
+    return ""
+
+
+def _member_index(names: List[str], n: str) -> int:
+    for i, cand in enumerate(names):
+        if cand == n:
+            return i
+    return -1
+
+
+def _build_mutual_recursor_type(
+        members: List[MutualInductive], owner: int,
+        levels: Tuple[str, ...],
+) -> Tuple[Expr, Tuple[str, ...]]:
+    """Build the type of ``members[owner].rec`` with the mutual elimination
+    principle.
+
+    Layout: one motive per member, one method per constructor of the whole
+    block, then the target::
+
+        Pi (motive_0 : M0 -> Sort u) ... (motive_k : Mk -> Sort u)
+        Pi (case_c : fields, ihs, motive_owner (c fields)) ...   (every ctor)
+        Pi (self : Mowner)
+        motive_owner self
+
+    A method's induction hypotheses are the fields whose type is another
+    member, typed by that member's motive; that is the whole difference from
+    the per-member recursor.
+
+    The de Bruijn bookkeeping is explicit: a method's own binders are not part
+    of the scope the next method is written in, so an outer binder's index is
+    ``outer position + number of the method's binders already written``.
+    """
+    from pylean.kernel.substitution import lift as _lift
+
+    self_levels = tuple(level_param(lv) for lv in levels)
+    member_names = [m.name for m in members]
+    num_members = len(members)
+    motive_level = _fresh_level(levels)
+    rec_levels = levels + (motive_level,)
+    motive_sort = Sort(level_param(motive_level))
+
+    binders: List[Tuple[str, Expr, BinderInfo]] = []
+
+    # motives
+    for m in members:
+        binders.append(("motive_" + m.name,
+                        Pi("__t", Const(m.name, self_levels), motive_sort),
+                        BinderInfo.IMPLICIT))
+
+    # methods, one per constructor of every member, in block order
+    k = 0
+    for mi, m in enumerate(members):
+        for ctor_name, ctor_ty in m.ctors:
+            fields: List[Tuple[str, Expr]] = []
+            ty = ctor_ty
+            while isinstance(ty, Pi):
+                fields.append((ty.name, ty.domain))
+                ty = ty.codomain
+            n = len(fields)
+            method_binders: List[Tuple[str, Expr, BinderInfo]] = []
+            for pos, (fname, fty) in enumerate(fields):
+                # the field type is written in the constructor's telescope; the
+                # method scope adds the motives and the previous methods, and
+                # the fields before this one are already in scope
+                method_binders.append(
+                    (fname, _lift(fty, num_members + k, pos),
+                     BinderInfo.DEFAULT))
+            ih_binders: List[Tuple[str, Expr, BinderInfo]] = []
+            for pos, (fname, fty) in enumerate(fields):
+                mem = _direct_member_field(fty, member_names)
+                if not mem:
+                    continue
+                j = _member_index(member_names, mem)
+                # in the scope where this IH is written: all fields plus the
+                # IHs built before it are bound
+                local = n + len(ih_binders)
+                field_ref = Var((n - 1 - pos) + len(ih_binders))
+                motive_ref = Var(k + (num_members - 1 - j) + local)
+                ih_binders.append(("ih_" + fname,
+                                   app_n(motive_ref, [field_ref]),
+                                   BinderInfo.DEFAULT))
+            num_ihs = len(ih_binders)
+            ctor_args = [Var((n - 1 - pos) + num_ihs) for pos in range(n)]
+            ctor_val = app_n(Const(ctor_name, self_levels), ctor_args)
+            result = app_n(Var(k + (num_members - 1 - mi) + n + num_ihs),
+                           [ctor_val])
+            mname = "case_" + m.name + "_" + ctor_name.split(".")[-1]
+            binders.append((mname, build_pi(method_binders + ih_binders,
+                                            result), BinderInfo.DEFAULT))
+            k += 1
+
+    # target and result
+    total_methods = k
+    binders.append(("self", Const(members[owner].name, self_levels),
+                    BinderInfo.DEFAULT))
+    body = app_n(Var(total_methods + (num_members - 1 - owner) + 1),
+                 [Var(0)])
+    return build_pi(binders, body), rec_levels
+
+
+def _install_mutual_recursors(env: Environment,
+                              members: List[MutualInductive], added) -> None:
+    """Replace each member's ordinary recursor with the mutual principle."""
+    member_names = [m.name for m in members]
+    method_pos = {}
+    k = 0
+    for m in members:
+        for ctor_name, _ in m.ctors:
+            method_pos[ctor_name] = k
+            k += 1
+    total_methods = k
+    levels = tuple(members[0].levels)
+
+    # the constructors to the block's method list, and record the fields whose
+    # type is another member
+    for m in members:
+        for ctor_name, ctor_ty in m.ctors:
+            decl = env.get(ctor_name)
+            decl.mutual_index = method_pos[ctor_name]
+            fields: List[Tuple[int, str]] = []
+            ty = ctor_ty
+            pos = 0
+            while isinstance(ty, Pi):
+                mem = _direct_member_field(ty.domain, member_names)
+                if mem:
+                    fields.append((pos, mem))
+                pos += 1
+                ty = ty.codomain
+            decl.mutual_fields = tuple(fields)
+
+    for owner, m in enumerate(members):
+        rec_name = m.name + ".rec"
+        if env.has(rec_name):
+            env.remove(rec_name)
+        rec_type, rec_levels = _build_mutual_recursor_type(members, owner,
+                                                           levels)
+        decl = RecursorDecl(rec_name, rec_levels, rec_type, m.name,
+                            0, 0, len(members), len(members) + total_methods,
+                            total_methods)
+        env.add(decl)
+        added.append(decl)
+        # checked like any recursor, before it can be used
+        TypeChecker(env).ensure_type(rec_type)
 
 
 def _fresh_level(levels: Tuple[str, ...]) -> str:

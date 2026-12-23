@@ -115,7 +115,7 @@ def _emit_json(payload: dict) -> None:
     print(json.dumps(payload, indent=2))
 
 
-def _expand_check_paths(paths: List[str]) -> List[str]:
+def _expand_paths(paths: List[str]) -> List[str]:
     """Expand each path: a directory becomes its sorted, recursive ``*.py``.
 
     A path that is not a directory is kept as given, so a missing file is
@@ -233,7 +233,7 @@ def cmd_check(args) -> int:
     """
     as_json = getattr(args, "json", False)
     try:
-        paths = _expand_check_paths(args.files)
+        paths = _expand_paths(args.files)
     except ValueError as e:
         print("ERROR: " + str(e), file=sys.stderr)
         return 1
@@ -540,10 +540,12 @@ def cmd_normalize(args) -> int:
     return 0
 
 
-def _verify_file(path: str, as_json: bool) -> int:
+def _verify_file(path: str, as_json: bool, show_path: bool = False) -> int:
     import importlib.util
     from pylean.verification import verify_program
     from pylean.kernel import Environment as Env
+    if show_path and not as_json:
+        print("== " + path)
     # execute the module in a sandboxed namespace to collect functions
     spec = importlib.util.spec_from_file_location("pylean_vfile", path)
     module = importlib.util.module_from_spec(spec)
@@ -591,12 +593,33 @@ def _verify_file(path: str, as_json: bool) -> int:
     return 0 if ok else 1
 
 
+def _verify_paths(files: List[str], as_json: bool) -> int:
+    """Verify every file, or every ``*.py`` under a directory.
+
+    A directory is expanded recursively and sorted, exactly as ``check``
+    does (``_expand_paths``).  Every file is processed even after one fails,
+    so the output covers the whole invocation, and the exit status is 1 when
+    any file has an unresolved obligation.
+    """
+    try:
+        paths = _expand_paths(files)
+    except ValueError as e:
+        print("ERROR: " + str(e), file=sys.stderr)
+        return 1
+    show_path = len(paths) > 1
+    failed = False
+    for path in paths:
+        if _verify_file(path, as_json, show_path) != 0:
+            failed = True
+    return 1 if failed else 0
+
+
 def cmd_verify_program(args) -> int:
-    return _verify_file(args.file, as_json=getattr(args, "json", False))
+    return _verify_paths(args.files, as_json=getattr(args, "json", False))
 
 
 def cmd_report(args) -> int:
-    return _verify_file(args.file, as_json=args.json)
+    return _verify_paths(args.files, as_json=args.json)
 
 
 def cmd_version(args) -> int:
@@ -729,13 +752,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("verify-program", help="verify contract-annotated "
                                                "functions in a file")
-    p.add_argument("file")
+    p.add_argument("files", nargs="+", metavar="FILE",
+                   help="files, or directories to search recursively")
     p.add_argument("--json", action="store_true",
                    help="print a machine-readable report")
     p.set_defaults(fn=cmd_verify_program)
 
     p = sub.add_parser("report", help="verification report (JSON with --json)")
-    p.add_argument("file")
+    p.add_argument("files", nargs="+", metavar="FILE",
+                   help="files, or directories to search recursively")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_report)
 

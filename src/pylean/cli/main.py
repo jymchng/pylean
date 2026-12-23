@@ -137,6 +137,47 @@ def _expand_paths(paths: List[str]) -> List[str]:
     return expanded
 
 
+STDIN_PATH = "-"
+STDIN_NAME = "<stdin>"
+
+
+def _read_stdin_module() -> str:
+    """Materialise the program on standard input as a temporary module.
+
+    The file is created in the current working directory, so the module's own
+    directory - the one the loader resolves a module's imports against - is the
+    directory the command was run from (docs/CLI.md).  The caller removes the
+    returned path.
+
+    Raises ``ValueError`` for an empty stream or an unwritable directory: both
+    are reported as one ``ERROR:`` line by the command, never as a traceback.
+    """
+    import os
+    import sys
+    import tempfile
+    source = sys.stdin.read()
+    if not source.strip():
+        raise ValueError("no program on standard input")
+    try:
+        fd, path = tempfile.mkstemp(prefix=".pylean-stdin-", suffix=".py",
+                                   dir=os.getcwd())
+    except OSError as e:
+        raise ValueError("cannot create a module for standard input: " + str(e))
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(source)
+    return path
+
+
+def _remove_modules(paths: List[str]) -> None:
+    """Delete the temporary modules ``_read_stdin_module`` created."""
+    import os
+    for path in paths:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def _prove_entries(jobs, failed_at: Optional[int] = None,
                    proofs_run: bool = True) -> List[dict]:
     """Per-theorem statement/proof status for the deferred proof jobs.
@@ -171,7 +212,7 @@ def _prove_json_payload(path: str, ok: bool, statements_checked: int,
     }
 
 
-def _check_one(path: str, as_json: bool, show_path: bool,
+def _check_one(name: str, path: str, as_json: bool, show_path: bool,
                timeout: Optional[float] = None) -> int:
     """Check one module; return 0 on success, 1 on a failure and 2 on a
     timeout.
@@ -184,8 +225,8 @@ def _check_one(path: str, as_json: bool, show_path: bool,
     """
     from pylean.api import reset_environment
     if show_path and not as_json:
-        print("== " + path)
-    prefix = (path + ": ") if show_path and not as_json else ""
+        print("== " + name)
+    prefix = (name + ": ") if show_path and not as_json else ""
     env = reset_environment()
     before = set(env.decl_names())
     try:
@@ -194,7 +235,7 @@ def _check_one(path: str, as_json: bool, show_path: bool,
         message = "TIMEOUT: checking stopped after " + _seconds_text(timeout)
         if as_json:
             _emit_json(_check_json_payload(
-                path, False, _rejected_theorems(
+                name, False, _rejected_theorems(
                     sorted(set(env.decl_names()) - before)), message))
         else:
             print(prefix + message, file=sys.stderr)
@@ -202,7 +243,7 @@ def _check_one(path: str, as_json: bool, show_path: bool,
     except KernelError as e:
         if as_json:
             _emit_json(_check_json_payload(
-                path, False, _rejected_theorems(
+                name, False, _rejected_theorems(
                     sorted(set(env.decl_names()) - before)),
                 "KERNEL ERROR:\n" + e.render()))
         else:
@@ -211,7 +252,7 @@ def _check_one(path: str, as_json: bool, show_path: bool,
     except Exception as e:
         if as_json:
             _emit_json(_check_json_payload(
-                path, False, _rejected_theorems(
+                name, False, _rejected_theorems(
                     sorted(set(env.decl_names()) - before)),
                 "ERROR: " + str(e)))
         else:
@@ -219,7 +260,7 @@ def _check_one(path: str, as_json: bool, show_path: bool,
         return 1
     if as_json:
         _emit_json(_check_json_payload(
-            path, True, _declared_theorems(decls)))
+            name, True, _declared_theorems(decls)))
     else:
         print("checked %d declaration(s):" % len(decls))
         for d in decls:
@@ -268,23 +309,44 @@ def cmd_check(args) -> int:
     except ValueError as e:
         print("ERROR: " + str(e), file=sys.stderr)
         return 1
-    batch = _is_batch(args.files, paths)
-    show_path = len(paths) > 1
-    timeout = getattr(args, "timeout", None)
-    passed = 0
-    failed = 0
-    timedout = 0
-    for path in paths:
-        status = _check_one(path, as_json, show_path, timeout)
-        if status == 0:
-            passed += 1
-        elif status == 2:
-            timedout += 1
-        else:
-            failed += 1
-    if batch:
-        _print_summary(len(paths), passed, failed, timedout)
-    return 1 if (failed + timedout) > 0 else 0
+    # `-` is the program on standard input: it is materialised as a module in
+    # the current directory and reported as `<stdin>`.
+    entries = []
+    temps: List[str] = []
+    try:
+        for path in paths:
+            if path == STDIN_PATH:
+                try:
+                    tmp = _read_stdin_module()
+                except ValueError as e:
+                    print("ERROR: " + str(e), file=sys.stderr)
+                    return 1
+                temps.append(tmp)
+                entries.append((STDIN_NAME, tmp))
+            else:
+                entries.append((path, path))
+        batch = _is_batch(args.files, paths)
+        show_path = len(entries) > 1
+        timeout = getattr(args, "timeout", None)
+        passed = 0
+        failed = 0
+        timedout = 0
+        for name, path in entries:
+            # `<stdin>` is always named, even as the only entry: the reader
+            # cannot see it in the shell history the way they see a file.
+            status = _check_one(name, path, as_json,
+                                show_path or name == STDIN_NAME, timeout)
+            if status == 0:
+                passed += 1
+            elif status == 2:
+                timedout += 1
+            else:
+                failed += 1
+        if batch:
+            _print_summary(len(entries), passed, failed, timedout)
+        return 1 if (failed + timedout) > 0 else 0
+    finally:
+        _remove_modules(temps)
 
 
 def cmd_prove(args) -> int:
@@ -299,20 +361,41 @@ def cmd_prove(args) -> int:
     standard output and nothing on standard error; the exit status is the
     same either way and the human text is unchanged without the flag.
     """
+    as_json = getattr(args, "json", False)
+    # `-` is the program on standard input, the same convention as `check`.
+    name = args.file
+    path = args.file
+    tmp = ""
+    if path == STDIN_PATH:
+        try:
+            tmp = _read_stdin_module()
+        except ValueError as e:
+            print("ERROR: " + str(e), file=sys.stderr)
+            return 1
+        name = STDIN_NAME
+        path = tmp
+    try:
+        return _prove_one(name, path, as_json)
+    finally:
+        if tmp:
+            _remove_modules([tmp])
+
+
+def _prove_one(name: str, path: str, as_json: bool) -> int:
+    """The body of ``prove`` for one already-materialised module."""
     from pylean import api
     from pylean.tactics.engine import TacticError
 
-    as_json = getattr(args, "json", False)
     env = api.reset_environment()
     jobs = []
     api._DEFERRED_PROOFS = jobs
     try:
-        _load_user_module(env, args.file)
+        _load_user_module(env, path)
     except KernelError as e:
         message = "STATEMENT ERROR:\n" + e.render()
         if as_json:
             _emit_json(_prove_json_payload(
-                args.file, False, len(jobs),
+                name, False, len(jobs),
                 _prove_entries(jobs, proofs_run=False), message))
         else:
             print(message, file=sys.stderr)
@@ -321,7 +404,7 @@ def cmd_prove(args) -> int:
         message = "ERROR: " + str(e)
         if as_json:
             _emit_json(_prove_json_payload(
-                args.file, False, len(jobs),
+                name, False, len(jobs),
                 _prove_entries(jobs, proofs_run=False), message))
         else:
             print(message, file=sys.stderr)
@@ -340,7 +423,7 @@ def cmd_prove(args) -> int:
             message = "PROOF ERROR (%s):\n%s" % (thm_name, detail)
             if as_json:
                 _emit_json(_prove_json_payload(
-                    args.file, False, len(jobs),
+                    name, False, len(jobs),
                     _prove_entries(jobs, failed_at=index), message))
             else:
                 print(message, file=sys.stderr)
@@ -349,14 +432,14 @@ def cmd_prove(args) -> int:
             message = "PROOF ERROR (%s): %s" % (thm_name, e)
             if as_json:
                 _emit_json(_prove_json_payload(
-                    args.file, False, len(jobs),
+                    name, False, len(jobs),
                     _prove_entries(jobs, failed_at=index), message))
             else:
                 print(message, file=sys.stderr)
             return 1
     if as_json:
         _emit_json(_prove_json_payload(
-            args.file, True, len(jobs), _prove_entries(jobs)))
+            name, True, len(jobs), _prove_entries(jobs)))
     else:
         print("proved %d theorem(s):" % len(jobs))
         for thm_name, _, _ in jobs:

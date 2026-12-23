@@ -190,6 +190,53 @@ banner) is carried in `error` and nothing is written to standard error:
 }
 ```
 
+### `pylean check -` and `pylean prove -` (standard input)
+
+A path of `-` is the program on standard input, so a snippet can be piped
+into either command:
+
+```bash
+cat thms.py | pylean check -
+```
+
+```
+== <stdin>
+checked 1 declaration(s):
+  my_refl
+```
+
+The program is materialised as a temporary module in the **current
+working directory** and removed afterwards, so the module's own directory
+- the one its imports resolve against - is the directory the command was
+run from: a program on stdin that imports a sibling module finds it
+relative to where `pylean` was started, exactly as a file in that
+directory would.
+
+`<stdin>` is the name reported in the human output (the `==` header and
+the error prefix) and in `--json`'s `file` field. `prove -` follows the
+same convention:
+
+```bash
+cat thms.py | pylean prove -
+```
+
+```
+checked 1 statement(s)
+proved 1 theorem(s):
+  my_refl
+```
+
+An empty stream is one error line on standard error and exit status 1,
+not a traceback:
+
+```bash
+printf '' | pylean check -
+```
+
+```
+ERROR: no program on standard input
+```
+
 ## `pylean prove FILE`
 
 Checks a file of theorem/proof pairs in two phases. First every

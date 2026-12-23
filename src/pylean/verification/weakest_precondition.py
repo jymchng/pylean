@@ -40,7 +40,7 @@ other branch may fall through), so that code is still analysed.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from pylean.verification import semantics as _sem
 from pylean.verification.semantics import (
@@ -132,7 +132,14 @@ class Break:
     satisfy whatever the code after the loop expects.  (The loop invariant
     also holds there, but it is already guaranteed by the path condition, so
     requiring it again would only weaken what the discharger is handed.)
+
+    ``post`` is that postcondition read in the SSA names live at this
+    ``break``, filled in by the ``While`` rule (see ``_annotate_breaks``).
+    ``None`` keeps the historical reading, the loop's postcondition over the
+    names at loop entry, which is what a hand-built statement gets.
     """
+
+    post: Optional[Sym] = None
 
 
 @dataclass
@@ -291,7 +298,12 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         if loop is None:
             obligations.append(("unsupported construct", BoolVal(False)))
             return Q
-        return loop.post if isinstance(stmt, Break) else loop.invariant
+        if isinstance(stmt, Break):
+            # The While rule annotates every break with its postcondition in
+            # the names live on that path; a hand-built Break has none and
+            # keeps the loop-entry reading.
+            return stmt.post if stmt.post is not None else loop.post
+        return loop.invariant
 
     if isinstance(stmt, While):
         # invariant init:   I  must hold before the loop
@@ -312,7 +324,14 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         # unchanged as well: a `return` written inside the loop leaves the
         # *function*, so it is checked against the function postcondition, not
         # against the invariant it happens to satisfy.
-        body_wp = _wp_seq(stmt.body, inv, obligations, inner, post)
+        #
+        # A `break` exits here too, and its state is the one the body built at
+        # that point - not the loop-entry one.  Annotating the breaks first
+        # states each one over the SSA names live on its path, so the
+        # postcondition is not read against names a skipped assignment would
+        # have defined.
+        body = _annotate_breaks(stmt.body, Q)
+        body_wp = _wp_seq(body, inv, obligations, inner, post)
 
         # initialization: the invariant has to hold on entry.  The formula is
         # stated at the loop and `_wp_seq` pushes the preceding statements into
@@ -449,6 +468,88 @@ def _base_name(name: str) -> str:
         if name[i] == "!":
             return name[0:i]
     return name
+
+
+def _annotate_breaks(body: List, Q: Sym) -> List:
+    """Give every ``break`` in ``body`` its postcondition in live SSA names.
+
+    At loop entry the names a postcondition mentions are the live ones (the
+    translator leaves the scope unchanged across a loop), so the walk starts
+    from ``Q``'s own free variables and follows the body forward: an
+    assignment ``x!2 = e`` makes ``x!2`` the live name of ``x``.  A
+    ``break`` then carries ``Q`` with each base name replaced by its live
+    name, which is what lets the backward wp substitute the assignments
+    written before it.
+
+    A name assigned on only one side of an ``if`` has no single live name
+    after the join.  Such a break is annotated with ``false`` instead: the
+    path is genuinely undecided here, and ``false`` keeps the preservation
+    obligation FAILED rather than letting an unconstrained name stand in for
+    the real one.
+    """
+    cur: Dict[str, Sym] = {}
+    ambiguous = set()
+    for v in free_vars(Q):
+        base = _base_name(v)
+        if base in cur and cur[base] != Var(v):
+            ambiguous.add(base)
+        cur[base] = Var(v)
+    return _annotate_seq(body, cur, ambiguous, Q)
+
+
+def _annotate_seq(stmts: List, cur: Dict[str, Sym], ambiguous: set,
+                  Q: Sym) -> List:
+    out = []
+    local = dict(cur)
+    amb = set(ambiguous)
+    for stmt in stmts:
+        if isinstance(stmt, (Assign, AugAssign)):
+            base = _base_name(stmt.name)
+            local[base] = Var(stmt.name)
+            amb.discard(base)
+            out.append(stmt)
+        elif isinstance(stmt, If):
+            then = _annotate_seq(stmt.then, local, amb, Q)
+            orelse = _annotate_seq(stmt.orelse, local, amb, Q)
+            for s in stmt.then:
+                amb |= _assigned_bases(s)
+            for s in stmt.orelse:
+                amb |= _assigned_bases(s)
+            out.append(If(stmt.cond, then, orelse))
+        elif isinstance(stmt, Break):
+            rename = {}
+            decided = True
+            for v in free_vars(Q):
+                base = _base_name(v)
+                if base in amb:
+                    decided = False
+                    break
+                current = local.get(base)
+                if current is not None:
+                    rename[v] = current
+            out.append(Break(post=subst(Q, rename) if decided
+                             else BoolVal(False)))
+        else:
+            out.append(stmt)
+    return out
+
+
+def _assigned_bases(stmt) -> set:
+    """Base names a statement may leave assigned, for the join above.
+
+    A nested loop's assignments do not escape it (the translator keeps the
+    enclosing scope), so ``While`` contributes nothing.
+    """
+    if isinstance(stmt, (Assign, AugAssign)):
+        return {_base_name(stmt.name)}
+    if isinstance(stmt, If):
+        out = set()
+        for s in stmt.then:
+            out |= _assigned_bases(s)
+        for s in stmt.orelse:
+            out |= _assigned_bases(s)
+        return out
+    return set()
 
 
 def _after_iteration(stmt: "While", Q: Sym):

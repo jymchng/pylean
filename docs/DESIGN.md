@@ -285,7 +285,7 @@ undocumented.
 | --- | --- | --- | --- |
 | `unsupported construct` | a contract or statement the translator has no rule for; the formula is `False`, recorded at the body entry so the gap is an obligation rather than a silent pass | `tests/verification/test_wp.py::TestWpSimpleStatements::test_augassign_unmodelled_operator_is_an_unsupported_obligation` | no - the formula is `False` by construction |
 | `loop invariant initialization` | the loop invariant holds on entry, under the function precondition (the prefix before the loop is pushed through it) | `tests/verification/test_wp.py::TestWpWhile::test_invariant_initialization_is_pushed_through_the_prefix` | yes, when the formula is in the kernel-checked fragment |
-| `loop invariant preservation` | one loop iteration preserves the invariant: it holds after the body, given the invariant and the loop condition | `tests/verification/test_wp.py::TestWpWhile::test_invariant_preservation_obligation` | yes, same fragment |
+| `loop invariant preservation` | one loop iteration preserves the invariant: it holds after the body, given the invariant and the loop condition; a `break` path is folded in here, stated over the SSA names live at the break | `tests/verification/test_wp.py::TestWpWhile::test_invariant_preservation_obligation`, `tests/verification/test_wp.py::TestWpBreakContinue::test_break_reads_the_postcondition_in_the_ssa_names_at_the_break` | yes, same fragment |
 | `termination variant` | the variant stays non-negative and strictly decreases on each iteration (the post-body value is computed symbolically) | `tests/verification/test_wp.py::TestWpWhile::test_variant_obligation_uses_the_post_body_value` | yes, same fragment |
 | `loop exit` | when the loop exits, the invariant and the negated condition establish the postcondition | `tests/verification/test_wp.py::TestWpWhile::test_exit_obligation_uses_the_invariant` | yes, same fragment |
 | `division safety` | the divisor of a `//` or `%` is non-zero wherever it executes | `tests/verification/test_wp.py::TestSafetyObligations::test_floordiv_by_variable_needs_nonzero_guard` | yes, when the guard is in the fragment |
@@ -297,6 +297,20 @@ arithmetic and linear `Nat` identities, one named step at a time (see "The
 linear steps" below). Anything outside it stays `FAILED` (or `UNVERIFIED
 (solver: ...)` through `solver_discharger`), and a kind that can sometimes be
 verified is listed as such rather than as always provable.
+
+A `break` is folded into `loop invariant preservation` rather than given its
+own kind: leaving the loop means the code after it expects the loop's
+postcondition, so the break path is one of the paths that obligation covers.
+Its exit formula is the postcondition with every base name replaced by the SSA
+name live at the break (`x!2` after `x = 1`), which is what lets the backward wp
+substitute the assignments written before the break. A name with no single live
+name after a branch (`if c: x = 1` with no `else`) makes the break's formula
+`False`, so the obligation is FAILED rather than discharged on an
+unconstrained name. A `continue` path still reads the invariant at the loop
+entry. Both directions are pinned by
+`tests/verification/test_wp.py::TestWpBreakContinue` and by
+`break_establishes_postcondition` / `break_after_assignment_violates_postcondition`
+in `tests/verification/test_vc_generator.py`.
 
 ### The linear steps
 

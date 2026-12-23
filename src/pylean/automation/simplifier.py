@@ -42,6 +42,9 @@ SIMPLE_SIMP_LEMMAS = [
     ("mul_assoc", False),       # (a * b) * c = a * (b * c)
     ("left_distrib", False),    # (a + b) * c = a * c + b * c
     ("right_distrib", False),   # a * (b + c) = a * b + a * c
+    ("sub_zero", False),        # n - 0 = n
+    ("sub_succ", False),        # n - succ m = pred (n - m)
+    ("succ_sub_one", False),    # succ n - 1 = n
     ("add_comm", True),         # n + m = m + n   (ordered)
     ("mul_comm", True),         # n * m = m * n   (ordered)
     # order lemmas: propositions rather than equations, so they are closing

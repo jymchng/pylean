@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 from typing import List, Optional
 
@@ -39,6 +40,40 @@ def _load_user_module(env: Environment, path: str) -> List[str]:
     mgr = ModuleManager(env)
     info = mgr.load(path)
     return info.declarations
+
+
+class CheckTimeout(Exception):
+    """Raised when the ``check --timeout`` bound expires for one file."""
+
+
+def _timeout_handler(signum, frame) -> None:
+    raise CheckTimeout()
+
+
+def _load_with_timeout(env: Environment, path: str, timeout: Optional[float]):
+    """Load one module, bounded by ``timeout`` seconds when it is given.
+
+    The bound is a ``SIGALRM`` timer around the in-process load: the kernel
+    checker is ordinary Python, so the signal interrupts it at the next
+    bytecode and the ``CheckTimeout`` unwinds through ``ModuleManager.load``'s
+    ``finally`` (environment restored, load stack popped) instead of leaving a
+    half-loaded module behind. ``None`` keeps the unbounded behaviour.
+    """
+    if timeout is None:
+        return _load_user_module(env, path)
+    if not hasattr(signal, "SIGALRM"):
+        raise RuntimeError("--timeout is not supported on this platform")
+    previous = signal.signal(signal.SIGALRM, _timeout_handler)
+    signal.setitimer(signal.ITIMER_REAL, timeout)
+    try:
+        return _load_user_module(env, path)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _seconds_text(seconds: float) -> str:
+    return ("%g" % seconds) + "s"
 
 
 def _check_json_payload(path: str, ok: bool, theorems,
@@ -136,8 +171,14 @@ def _prove_json_payload(path: str, ok: bool, statements_checked: int,
     }
 
 
-def _check_one(path: str, as_json: bool, show_path: bool) -> int:
-    """Check one module; return 0 on success and 1 on any failure."""
+def _check_one(path: str, as_json: bool, show_path: bool,
+               timeout: Optional[float] = None) -> int:
+    """Check one module; return 0 on success and 1 on any failure.
+
+    ``timeout`` bounds the check of this file (``check --timeout``): when it
+    expires the file is reported as ``TIMEOUT`` and counts as a failure, which
+    is a status a batch script can act on - unlike an interrupted process.
+    """
     from pylean.api import reset_environment
     if show_path and not as_json:
         print("== " + path)
@@ -145,7 +186,16 @@ def _check_one(path: str, as_json: bool, show_path: bool) -> int:
     env = reset_environment()
     before = set(env.decl_names())
     try:
-        decls = _load_user_module(env, path)
+        decls = _load_with_timeout(env, path, timeout)
+    except CheckTimeout:
+        message = "TIMEOUT: checking stopped after " + _seconds_text(timeout)
+        if as_json:
+            _emit_json(_check_json_payload(
+                path, False, _rejected_theorems(
+                    sorted(set(env.decl_names()) - before)), message))
+        else:
+            print(prefix + message, file=sys.stderr)
+        return 1
     except KernelError as e:
         if as_json:
             _emit_json(_check_json_payload(
@@ -188,9 +238,10 @@ def cmd_check(args) -> int:
         print("ERROR: " + str(e), file=sys.stderr)
         return 1
     show_path = len(paths) > 1
+    timeout = getattr(args, "timeout", None)
     failed = False
     for path in paths:
-        if _check_one(path, as_json, show_path) != 0:
+        if _check_one(path, as_json, show_path, timeout) != 0:
             failed = True
     return 1 if failed else 0
 
@@ -616,6 +667,17 @@ def cmd_certificate_verify(args) -> int:
     return 0 if report.ok else 1
 
 
+def _positive_seconds(text: str) -> float:
+    """argparse type for ``--timeout``: a positive number of seconds."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not a number: " + text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be positive: " + text)
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pylean",
@@ -627,6 +689,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="files, or directories to search recursively")
     p.add_argument("--json", action="store_true",
                    help="print a machine-readable result per file")
+    p.add_argument("--timeout", type=_positive_seconds, default=None,
+                   metavar="SECONDS",
+                   help="stop checking a file after SECONDS and report a "
+                        "timeout")
     p.set_defaults(fn=cmd_check)
 
     p = sub.add_parser("prove", help="check statements then proofs in a file")

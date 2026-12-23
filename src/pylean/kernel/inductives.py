@@ -267,11 +267,14 @@ def declare_mutual_inductives(env: Environment,
     * strict positivity is checked for every member of the block in every
       field of every constructor, so ``Odd -> Even`` is a positive field
       while ``(Even -> Odd) -> Even`` is rejected;
-    * each member gets the ordinary recursor for its own constructors.  A
-      field whose type is another member is an ordinary (non-recursive)
-      field there, so the *mutual* induction hypothesis - one motive per
-      member, eliminating the pair together - is not generated yet; that is
-      recorded in docs/ARCHITECTURE.md.
+    * every member gets the block-wide elimination principle: one motive per
+      member (each abstracting that member's indices), one case per
+      constructor of the whole block, and an induction hypothesis for a field
+      of any member typed by that member's motive at the field's indices.
+      Every member must share one universe-level tuple, so a cross-member
+      recursive call can be spelled with the applied recursor's levels;
+      otherwise the block is refused rather than declared without the mutual
+      principle.
     """
     if not members:
         return []
@@ -290,16 +293,15 @@ def declare_mutual_inductives(env: Environment,
                                   kind="duplicate")
 
     if not _mutual_elim_supported(members):
-        # The block exists to give the mutual elimination principle, and the
-        # index arguments are not remapped across members yet (nor are
-        # differing level tuples).  Refusing is the honest answer: a block
-        # declared with per-member recursors would silently lack the
-        # cross-member induction hypothesis.
+        # The block exists to give the mutual elimination principle, and a
+        # cross-member recursive call is spelled with the applied recursor's
+        # levels, so every member must share one level tuple.  Refusing is the
+        # honest answer: a block declared with per-member recursors would
+        # silently lack the cross-member induction hypothesis.
         raise KernelError(
             "a mutual block that the mutual elimination principle does not "
-            "cover yet: indices are not remapped across members, and every "
-            "member must share the same universe levels; declare the members "
-            "separately if their own recursors are enough",
+            "cover yet: every member must share the same universe levels; "
+            "declare the members separately if their own recursors are enough",
             kind="declaration")
 
     added = []
@@ -387,7 +389,7 @@ def declare_mutual_inductives(env: Environment,
                     fhead, fargs = unfold_app(fty)
                     if isinstance(fhead, Const) and fhead.name in [
                             o.name for o in members]:
-                        if len(fargs) != len(m.params):
+                        if len(fargs) < len(m.params):
                             raise KernelError(
                                 "constructor %s: field of %s must be applied "
                                 "to the block's %d parameter(s)"
@@ -685,16 +687,13 @@ def _build_recursor_type(ind_name: str,
 def _mutual_elim_supported(members: List[MutualInductive]) -> bool:
     """Whether the mutual elimination principle is generated for this block.
 
-    Parameters are supported (they are one shared telescope, abstracted once).
-    Indices are not remapped across members yet, and every member's recursor
-    has to share one level tuple for a cross call to be spelled with the
-    applied recursor's levels, so a block with either keeps its per-member
-    recursors.
+    Parameters (one shared telescope, abstracted once) and per-member indices
+    are supported.  Every member's recursor has to share one level tuple for a
+    cross call to be spelled with the applied recursor's levels, so a block
+    with differing levels keeps its per-member recursors.
     """
     first = members[0]
     for m in members:
-        if len(m.indices) > 0:
-            return False
         if m.levels != first.levels:
             return False
     return True
@@ -725,22 +724,29 @@ def _build_mutual_recursor_type(
     principle.
 
     Layout: the shared parameters, one motive per member, one method per
-    constructor of the whole block, then the target::
+    constructor of the whole block, then the owner's indices and target::
 
         Pi (params...)
-        Pi (motive_0 : M0 params -> Sort u) ... (motive_k : Mk params -> Sort u)
+        Pi (motive_0 : (idx_0...) -> M0 params idx_0 -> Sort u) ...
         Pi (case_c : fields, ihs, motive_owner (c params fields)) ...
-        Pi (self : Mowner params)
-        motive_owner self
+        Pi (idx_owner...)
+        Pi (self : Mowner params idx_owner)
+        motive_owner idx_owner self
 
-    A method's induction hypotheses are the fields whose type is another
-    member, typed by that member's motive; that is the whole difference from
-    the per-member recursor.
+    Each motive abstracts its member's own index telescope, so a member may
+    have indices of its own (they need not be the same telescope as another
+    member's).  A method's induction hypotheses are the fields whose type is a
+    member, typed by that member's motive at the field's index arguments; that
+    is the whole difference from the per-member recursor.
 
     The de Bruijn bookkeeping is explicit: a method's own binders are not part
     of the scope the next method is written in, so an outer binder's index is
     ``outer position + number of the method's binders already written``, and
     the parameters are the outermost binders of everything below.
+
+    Every place a binder count enters is by its plain count: a motive is one
+    binder however many indices it abstracts, so ``num_members`` motives and
+    ``k`` earlier methods sit between the parameters and a method's fields.
     """
     from pylean.kernel.substitution import lift as _lift
 
@@ -749,6 +755,8 @@ def _build_mutual_recursor_type(
     num_members = len(members)
     params = members[0].params
     num_params = len(params)
+    member_indices = [list(m.indices) for m in members]
+    num_indices = [len(ix) for ix in member_indices]
     motive_level = _fresh_level(levels)
     rec_levels = levels + (motive_level,)
     motive_sort = Sort(level_param(motive_level))
@@ -759,13 +767,26 @@ def _build_mutual_recursor_type(
     for pname, pty in params:
         binders.append((pname, pty, BinderInfo.IMPLICIT))
 
-    # motives: motive_j : Mj params -> Sort u, with the parameters of the
-    # telescope and the j motives already bound before it
+    # motives: motive_j : (idx_j...) -> Mj params idx_j -> Sort u.  The
+    # telescope before motive_j is the parameters and the j motives already
+    # bound, so parameter references shift by j while the indices of this
+    # member's own telescope stay in place (cutoff i for the i-th one).
     for j, m in enumerate(members):
-        args = [Var(j + (num_params - 1 - r)) for r in range(num_params)]
+        nj = num_indices[j]
+        motive_binders: List[Tuple[str, Expr, BinderInfo]] = []
+        for i, (iname, ity) in enumerate(member_indices[j]):
+            motive_binders.append((iname, _lift(ity, j, i),
+                                   BinderInfo.IMPLICIT))
+        # target inside the motive: Mj params idx_j, with the indices and
+        # motives of this motive's own telescope in scope
+        target_args = [Var(nj + j + (num_params - 1 - r))
+                       for r in range(num_params)] + \
+                      [Var(nj - 1 - i) for i in range(nj)]
+        motive_binders.append(
+            ("__t", app_n(Const(m.name, self_levels), target_args),
+             BinderInfo.DEFAULT))
         binders.append(("motive_" + m.name,
-                        Pi("__t", app_n(Const(m.name, self_levels), args),
-                           motive_sort),
+                        build_pi(motive_binders, motive_sort),
                         BinderInfo.IMPLICIT))
 
     # methods, one per constructor of every member, in block order
@@ -797,15 +818,40 @@ def _build_mutual_recursor_type(
                 if not mem:
                     continue
                 j = _member_index(member_names, mem)
-                # in the scope where this IH is written: all fields plus the
-                # IHs built before it are bound
-                local = n + len(ih_binders)
-                field_ref = Var((n - 1 - pos) + len(ih_binders))
-                motive_ref = Var(k + (num_members - 1 - j) + local)
-                ih_binders.append(("ih_" + fname,
-                                   app_n(motive_ref, [field_ref]),
-                                   BinderInfo.DEFAULT))
+                h = len(ih_binders)
+                # Map the field type into the scope where this IH is written:
+                # h earlier IHs, n fields, the k earlier methods, the
+                # num_members motives and the parameters are bound.  The
+                # parameters shift past the motives and methods; the earlier
+                # fields shift past the fields that follow them and the IHs.
+                fty_m = _lift(_lift(fty, num_members + k, pos), n - pos + h, 0)
+                tele: List[Tuple[str, Expr]] = []
+                t = fty_m
+                while isinstance(t, Pi):
+                    tele.append((t.name, t.domain))
+                    t = t.codomain
+                nt = len(tele)
+                _head, fargs = unfold_app(t)
+                idx_args = list(fargs[num_params:])   # innermost scope
+                field_ref = Var((n - 1 - pos) + h + nt)
+                tele_refs = [Var(nt - 1 - q) for q in range(nt)]
+                f_applied = (app_n(field_ref, tele_refs) if nt
+                             else Var((n - 1 - pos) + h))
+                motive_ref = Var(h + n + k + (num_members - 1 - j) + nt)
+                ih_inner = app_n(motive_ref, idx_args + [f_applied])
+                ih_ty = ih_inner
+                for nm, dom in reversed(tele):
+                    ih_ty = Pi(nm, dom, ih_ty)
+                ih_binders.append(("ih_" + fname, ih_ty, BinderInfo.DEFAULT))
             num_ihs = len(ih_binders)
+
+            # remap the constructor's result index arguments into the method
+            # scope: first over the motive/previous-method binders (cutoff =
+            # number of fields), then over the IH binders
+            _res_head, res_args = unfold_app(ty)
+            remapped_idx = [_lift(_lift(a, num_members + k, n), num_ihs)
+                            for a in res_args[num_params:]]
+
             ctor_args = []
             for r in range(num_params):
                 ctor_args.append(
@@ -814,21 +860,30 @@ def _build_mutual_recursor_type(
             for pos in range(n):
                 ctor_args.append(Var((n - 1 - pos) + num_ihs))
             ctor_val = app_n(Const(ctor_name, self_levels), ctor_args)
-            result = app_n(Var(k + (num_members - 1 - mi) + n + num_ihs),
-                           [ctor_val])
+            result = app_n(
+                Var(k + (num_members - 1 - mi) + n + num_ihs),
+                remapped_idx + [ctor_val])
             mname = "case_" + m.name + "_" + ctor_name.split(".")[-1]
             binders.append((mname, build_pi(method_binders + ih_binders,
                                             result), BinderInfo.DEFAULT))
             k += 1
 
-    # target and result
+    # target: the owner's indices, then self
     total_methods = k
-    self_args = [Var(total_methods + num_members + (num_params - 1 - r))
-                 for r in range(num_params)]
+    n_owner = num_indices[owner]
+    for i, (iname, ity) in enumerate(member_indices[owner]):
+        # written in the inductive's telescope (params + previous indices);
+        # the motives and methods sit between the parameters and the indices
+        binders.append((iname, _lift(ity, num_members + total_methods, i),
+                        BinderInfo.IMPLICIT))
+    self_args = [Var(n_owner + total_methods + num_members
+                     + (num_params - 1 - r)) for r in range(num_params)] + \
+                [Var(n_owner - 1 - i) for i in range(n_owner)]
     binders.append(("self", app_n(Const(members[owner].name, self_levels),
                                   self_args), BinderInfo.DEFAULT))
-    body = app_n(Var(total_methods + (num_members - 1 - owner) + 1),
-                 [Var(0)])
+    body = app_n(
+        Var(1 + n_owner + total_methods + (num_members - 1 - owner)),
+        [Var(n_owner - i) for i in range(n_owner)] + [Var(0)])
     return build_pi(binders, body), rec_levels
 
 
@@ -874,9 +929,11 @@ def _install_mutual_recursors(env: Environment,
             env.remove(rec_name)
         rec_type, rec_levels = _build_mutual_recursor_type(members, owner,
                                                            levels)
+        num_owner_indices = len(m.indices)
         decl = RecursorDecl(rec_name, rec_levels, rec_type, m.name,
-                            num_params, 0, len(members),
-                            num_params + len(members) + total_methods,
+                            num_params, num_owner_indices, len(members),
+                            num_params + len(members) + total_methods
+                            + num_owner_indices,
                             total_methods)
         env.add(decl)
         added.append(decl)

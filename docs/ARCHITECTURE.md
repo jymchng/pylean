@@ -140,16 +140,34 @@ block installed, so the environment is left exactly as it was and a
 half-declared block is never observable (the same rollback now also removes a
 recursor, which the single-inductive path used to leave behind). Each member
 gets the block's eliminator: one motive per member, one case per constructor
-of the whole block, and an induction hypothesis for a field of another member
-typed by that member's motive, so `Even.rec`'s `succ` case is
-`(o : Odd) -> motive_Odd o -> motive_Even (Even.succ o)` and a `to_nat` by
-mutual recursion over the pair reduces `Even.succ (Odd.succ Even.zero)` to
-`2`. The principle is generated for a block whose members share one parameter
-telescope - it is abstracted once, and a cross-member IH carries it, so
-`Box A`/`Box2 A` eliminate with `A` shared - and have no indices: an indexed
-mutual block is refused by name, because index arguments are not remapped
-across members yet. Its type is kernel-checked before it is installed, like any
-recursor's.
+of the whole block, and an induction hypothesis for a field of any member
+typed by that member's motive at the field's index arguments, so `Even.rec`'s
+`succ` case is `(n : Nat) -> (o : Odd n) -> (ih_o : motive_Odd n o) ->
+motive_Even (Nat.succ n) (Even.succ n o)` and a `to_nat` by mutual recursion
+over the pair reduces `Even.succ (Odd.succ Even.zero)` to `2`. The principle is
+generated for a block whose members share one parameter telescope - it is
+abstracted once, and a cross-member IH carries it, so `Box A`/`Box2 A`
+eliminate with `A` shared - and one universe-level tuple; a block that
+disagrees on levels is refused by name.
+
+**Indices** are per member and are remapped across members too. Each motive
+abstracts its own member's index telescope (`motive_j : (idx_j...) -> Mj params
+idx_j -> Sort u`), so members need not even have the same index telescope; the
+recursor's target repeats the owner's indices. A cross-member field is
+eliminated at *its* indices, computed from the field's domain instantiated at
+the constructor's actual arguments, not at the constructor's result indices -
+the same rule now applies to a same-member recursive field, whose index
+arguments used to be read off the result type. The de Bruijn bookkeeping is
+what makes this delicate: a motive is one binder however many indices it
+abstracts, so the parameters of a method shift by the number of motives plus
+the earlier methods, and the index telescope inside motive `j` is lifted over
+the `j` motives before it while its own earlier indices stay in place. The
+recursor's type is kernel-checked before it is installed, like any
+recursor's, and `tests/kernel/test_mutual_block.py` pins the indexed case:
+`Even : Nat -> Type` / `Odd : Nat -> Type` declare, the motive takes the index,
+`ih_o : motive_Odd n o`, the case is stated at `motive_Even (succ n)`, and an
+index-dependent motive `fun n e => n = n` eliminates `Even.succ 1 (Odd.succ 0
+Even.zero)` at type `2 = 2`.
 
 `Environment.copy()` is an independent environment: the declaration map, the
 per-kind index, the cached sorted name list, the simp-lemma list, the module

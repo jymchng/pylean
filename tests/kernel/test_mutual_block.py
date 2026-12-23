@@ -16,15 +16,20 @@ trust:
   definitional equality rather than by "it reduced".
 
 The *mutual* elimination principle is generated for a block whose members
-share one parameter telescope and have no indices: ``Even.rec`` carries a
-motive for both members, an induction hypothesis for an ``Odd`` field (typed
-by the ``Odd`` motive), and a case for every constructor of the block.
-``to_nat`` by mutual recursion over the pair then reduces
-``Even.succ (Odd.succ Even.zero)`` to ``2``, and the parameterised ``Box``/
-``Box2`` pair does the same with ``A`` abstracted once - both asserted by
-definitional equality. An *indexed* mutual block is refused with a message
-saying why. A block that cannot get the principle is refused rather than
-declared with per-member recursors.
+share one parameter telescope and one universe-level tuple, indexed members
+included: ``Even.rec`` carries a motive for both members, each motive
+abstracting its member's own indices, an induction hypothesis for an ``Odd``
+field (typed by the ``Odd`` motive at the field's index), and a case for every
+constructor of the block. ``to_nat`` by mutual recursion over the pair then
+reduces ``Even.succ (Odd.succ Even.zero)`` to ``2``, and the parameterised
+``Box``/``Box2`` pair does the same with ``A`` abstracted once - both asserted
+by definitional equality. The indexed pair ``Even : Nat -> Type`` /
+``Odd : Nat -> Type`` is declared too: its recursor's motive takes the index,
+a cross-member IH is at the field's index (``motive_Odd n o``), and a motive
+that depends on the index is eliminated at the constructor's result index.
+A block whose members disagree on universe levels is still refused, with a
+message saying why. A block that cannot get the principle is refused rather
+than declared with per-member recursors.
 """
 
 import pytest
@@ -43,6 +48,7 @@ from pylean.kernel import (
     Var,
     app_n,
     level_one,
+    level_zero,
 )
 from pylean.kernel.inductives import MutualInductive, declare_mutual_inductives
 from pylean.kernel.substitution import instantiate
@@ -50,6 +56,8 @@ from pylean.stdlib import build_stdlib
 
 U = level_one()
 NAT = Const("Nat")
+ZERO = Const("Nat.zero")
+SUCC = Const("Nat.succ")
 EVEN = Const("Even")
 ODD = Const("Odd")
 
@@ -228,24 +236,159 @@ def test_to_nat_over_the_parameterised_pair_reduces(box_env):
     assert conv.is_def_eq(term2, one)
 
 
-def test_an_indexed_mutual_block_is_refused():
-    """Indices are not remapped across members, so the block is refused by name
-    rather than declared without the mutual principle."""
+# ---------------------------------------------------------------------------
+# an indexed block
+# ---------------------------------------------------------------------------
+
+
+def _idx_even(n):
+    return App(Const("Even"), n)
+
+
+def _idx_odd(n):
+    return App(Const("Odd"), n)
+
+
+def _indexed_pair():
+    return [
+        MutualInductive(
+            "Even",
+            [("Even.zero", _idx_even(ZERO)),
+             ("Even.succ", Pi("n", NAT,
+                              Pi("o", _idx_odd(Var(0)),
+                                 _idx_even(App(SUCC, Var(1))))))],
+            U, indices=[("n", NAT)]),
+        MutualInductive(
+            "Odd",
+            [("Odd.succ", Pi("n", NAT,
+                             Pi("e", _idx_even(Var(0)),
+                                _idx_odd(App(SUCC, Var(1))))))],
+            U, indices=[("n", NAT)]),
+    ]
+
+
+@pytest.fixture()
+def indexed_env() -> Environment:
     env = build_stdlib()
-    before = set(env.decl_names())
-    with pytest.raises(KernelError) as exc:
-        declare_mutual_inductors_indexed(env)
-    assert "mutual elimination principle" in exc.value.message
-    assert set(env.decl_names()) == before
+    declare_mutual_inductives(env, _indexed_pair())
+    return env
 
 
-def declare_mutual_inductors_indexed(env):
-    return declare_mutual_inductives(env, [
-        MutualInductive("IdxA", [("IdxA.mk", Const("IdxA"))], U,
-                        indices=[("n", Const("Nat"))]),
-        MutualInductive("IdxB", [("IdxB.mk", Const("IdxB"))], U,
-                        indices=[("n", Const("Nat"))]),
-    ])
+def test_an_indexed_mutual_block_gets_the_block_wide_principle(indexed_env):
+    """Each motive abstracts its member's index and a cross-member IH is at
+    the field's index, not at the constructor's result index."""
+    text = indexed_env.get("Even.rec").type.to_string()
+    assert "(motive_Even : (n : Nat) -> (__t : (Even n)) -> Sort u)" in text
+    assert "(motive_Odd : (n : Nat) -> (__t : (Odd n)) -> Sort u)" in text
+    assert "(ih_o : (motive_Odd n o))" in text
+    assert "(motive_Even (Nat.succ n) (Even.succ n o))" in text
+    assert "(ih_e : (motive_Even n e))" in text
+    assert "(motive_Odd (Nat.succ n) (Odd.succ n e))" in text
+
+
+def _indexed_e2():
+    """``Even.succ 1 (Odd.succ 0 Even.zero) : Even 2``."""
+    e0 = Const("Even.zero")
+    o1 = app_n(Const("Odd.succ"), [ZERO, e0])
+    return app_n(Const("Even.succ"), [App(SUCC, ZERO), o1])
+
+
+def test_an_indexed_mutual_elimination_reduces(indexed_env):
+    """`to_nat` over the indexed pair: the cross-member IH is a real recursive
+    call at the field's index, so it reduces to a numeral."""
+    me = Lam("n", NAT, Lam("e", _idx_even(Var(0)), NAT))
+    mo = Lam("n", NAT, Lam("o", _idx_odd(Var(0)), NAT))
+    cz = ZERO
+    ces = Lam("n", NAT, Lam("o", _idx_odd(Var(0)),
+                           Lam("ih", NAT, App(SUCC, Var(0)))))
+    cos = Lam("n", NAT, Lam("e", _idx_even(Var(0)),
+                           Lam("ih", NAT, App(SUCC, Var(0)))))
+    term = app_n(Const("Even.rec", (U,)),
+                 [me, mo, cz, ces, cos,
+                  App(SUCC, App(SUCC, ZERO)), _indexed_e2()])
+    assert TypeChecker(indexed_env).infer(term) == NAT
+    one = App(SUCC, ZERO)
+    two = App(SUCC, one)
+    assert Converter(indexed_env).is_def_eq(term, two)
+    assert not Converter(indexed_env).is_def_eq(term, one)
+    # the reduced term is still well-typed (a wrong recursive index would
+    # leave an ill-typed recursive call behind)
+    from pylean.kernel.reduction import Reducer
+    assert TypeChecker(indexed_env).infer(
+        Reducer(indexed_env).nf(term)) == NAT
+
+
+def _param_indexed_pair():
+    """Members indexed by their shared parameter: ``P A : A -> Type`` and
+    ``Q A : A -> Type`` with fields crossing both ways.  The index telescope of
+    the second motive mentions the parameter, so it must be lifted over the
+    first motive."""
+    def p(a, b):
+        return app_n(Const("P"), [a, b])
+
+    def q(a, b):
+        return app_n(Const("Q"), [a, b])
+
+    return [
+        MutualInductive("P", [
+            ("P.mk", Pi("A", Sort(U), Pi("a", Var(0), p(Var(1), Var(0))))),
+            ("P.other", Pi("A", Sort(U),
+                           Pi("a", Var(0),
+                              Pi("q", q(Var(1), Var(0)),
+                                 p(Var(2), Var(1)))))),
+        ], U, params=[("A", Sort(U))], indices=[("a", Var(0))]),
+        MutualInductive("Q", [
+            ("Q.mk", Pi("A", Sort(U),
+                        Pi("a", Var(0),
+                           Pi("p", p(Var(1), Var(0)),
+                              q(Var(2), Var(1)))))),
+        ], U, params=[("A", Sort(U))], indices=[("a", Var(0))]),
+    ]
+
+
+def test_a_parameterised_index_telescope_is_lifted_over_the_motives():
+    env = build_stdlib()
+    declare_mutual_inductives(env, _param_indexed_pair())
+    text = env.get("Q.rec").type.to_string()
+    # the second motive's index has type A, the shared parameter, not the
+    # first motive that sits between them
+    assert "(motive_Q : (a : A) -> (__t : (Q A a)) -> Sort u)" in text
+    assert "(ih_q : (motive_Q a q))" in text
+
+
+def _eq(a, b):
+    return app_n(Const("Eq", (U,)), [NAT, a, b])
+
+
+def _refl(a):
+    return app_n(Const("Eq.refl", (U,)), [NAT, a])
+
+
+def _cong(n, ih):
+    f = Lam("x", NAT, App(SUCC, Var(0)))
+    return app_n(Const("cong"), [NAT, NAT, f, n, n, ih])
+
+
+def test_the_result_index_is_remapped_in_the_case_type(indexed_env):
+    """With an index-dependent motive (``fun n e => n = n``) the recursor at
+    ``Even 2`` has type ``2 = 2``: the case for ``Even.succ`` is stated at
+    ``motive_Even (succ n)`` and its IH at ``motive_Odd n``.  A constructor
+    result index that was not remapped would make this application fail to
+    type-check."""
+    me = Lam("n", NAT, Lam("e", _idx_even(Var(0)), _eq(Var(1), Var(1))))
+    mo = Lam("n", NAT, Lam("o", _idx_odd(Var(0)), _eq(Var(1), Var(1))))
+    cz = _refl(ZERO)
+    ces = Lam("n", NAT, Lam("o", _idx_odd(Var(0)),
+                           Lam("ih", _eq(Var(1), Var(1)),
+                               _cong(Var(2), Var(0)))))
+    cos = Lam("n", NAT, Lam("e", _idx_even(Var(0)),
+                           Lam("ih", _eq(Var(1), Var(1)),
+                               _cong(Var(2), Var(0)))))
+    term = app_n(Const("Even.rec", (level_zero(),)),
+                 [me, mo, cz, ces, cos,
+                  App(SUCC, App(SUCC, ZERO)), _indexed_e2()])
+    two = App(SUCC, App(SUCC, ZERO))
+    assert TypeChecker(indexed_env).infer(term) == _eq(two, two)
 
 
 # ---------------------------------------------------------------------------

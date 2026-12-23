@@ -20,6 +20,7 @@ from pylean.verification.semantics import (
     And,
     BoolVal,
     Eq,
+    FloorDiv,
     Implies,
     IntVal,
     Le,
@@ -279,10 +280,29 @@ class TestKernelReconstruction:
         assert kernel_reflexivity_proof(Eq(X, IntVal(3))) is None
         assert kernel_reflexivity_proof(Eq(IntVal(1), IntVal(2))) is None
 
-    def test_subtraction_is_outside_the_fragment(self):
-        """`Nat` truncates where the semantics does not, so a subtraction is
-        never translated - even when it happens to be equal here."""
-        assert kernel_reflexivity_proof(Eq(Sub(X, IntVal(0)), X)) is None
+    # The three subtraction cases the card names, plus the one that shows the
+    # encoding is exact rather than `Nat.sub`.
+    def test_subtraction_reconstructs_when_the_values_agree(self):
+        """`(x + 1) - 1` and `x` have the same value: the difference encoding
+        gives the kernel an equation it can decide (canonical sums put the
+        numeral first, where add reduces)."""
+        assert kernel_reflexivity_proof(
+            Eq(Sub(Add(X, IntVal(1)), IntVal(1)), X)) is not None
+        assert kernel_reflexivity_proof(Eq(Sub(X, IntVal(0)), X)) is not None
+
+    def test_a_false_subtraction_goal_gets_no_proof(self):
+        """`x - 1 == x` is false at x = 0, so there is nothing to prove."""
+        assert kernel_reflexivity_proof(Eq(Sub(X, IntVal(1)), X)) is None
+
+    def test_truncation_is_not_assumed(self):
+        """`0 - 5 == 0` holds for `Nat.sub` but not for the semantics
+        (unbounded integers), so the translation must not prove it."""
+        assert kernel_reflexivity_proof(
+            Eq(Sub(IntVal(0), IntVal(5)), IntVal(0))) is None
+
+    def test_division_is_outside_the_fragment(self):
+        """Division and modulo have no faithful encoding here."""
+        assert kernel_reflexivity_proof(Eq(FloorDiv(X, IntVal(2)), X)) is None
 
     def test_a_non_equality_is_outside_the_fragment(self):
         assert kernel_reflexivity_proof(Le(X, X)) is None

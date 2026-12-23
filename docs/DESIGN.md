@@ -233,13 +233,13 @@ language, not kernel terms:
 5. **Statuses.** `VERIFIED` only for the first two, plus one
    reconstructed solver case: when a backend answers `unsat`, the goal is
    first offered to the kernel as an equality of the faithful `Nat`
-   fragment (non-negative numerals, variables, addition, multiplication),
-   and a reflexivity proof the kernel accepts makes the obligation
-   `VERIFIED` - the solver's answer is what triggered the attempt, never
-   the proof. Otherwise the solver answer is `UNVERIFIED (solver:
-   <backend>)`: the backend that answered and a one-line reason (no
-   certificate reconstruction) travel with it, in the rendered report and
-   as the `--json` fields `backend` and `reason`, and it is never a
+   fragment (non-negative numerals, variables, addition, multiplication
+   and subtraction), and a reflexivity proof the kernel accepts makes the
+   obligation `VERIFIED` - the solver's answer is what triggered the
+   attempt, never the proof. Otherwise the solver answer is `UNVERIFIED
+   (solver: <backend>)`: the backend that answered and a one-line reason
+   (no certificate reconstruction) travel with it, in the rendered report
+   and as the `--json` fields `backend` and `reason`, and it is never a
    theorem. A solver that finds a counterexample leaves the obligation
    `FAILED`. Everything else is `FAILED`, and
    `VerificationReport.render()` never claims more than was proved.
@@ -254,6 +254,13 @@ kernel checks: `solver_discharger` (`verification/discharge.py`) consults
 the backends after the kernel-backed checker, and on an `unsat` answer it
 tries `kernel_reflexivity_proof` - the translated goal as a `Nat`
 equality, proved by `Eq.refl` and validated by `TypeChecker.check_proof`.
+Each side is encoded by a positive and a negative `Nat` part whose difference
+is its integer value, so subtraction is exact rather than `Nat.sub`'s
+truncation (`0 - 5` is `-5`, not `0`), and the two sides are compared as
+`p1 + n2 = p2 + n1` with the sums in one canonical spelling (numerals first,
+zero dropped) so the kernel can reduce them. Division and modulo stay outside
+the fragment: they have no faithful encoding in it, and a truncated one would
+prove a different claim.
 Only that kernel acceptance is `VERIFIED`; a goal the kernel cannot close
 keeps the `UNVERIFIED (solver: <backend>)` status with the backend that
 answered and the reason the answer is not a proof. The default

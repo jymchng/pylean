@@ -696,3 +696,62 @@ def _prove_le(env: Environment, b: TermBuilder) -> None:
     val = nlam("m", Nat,
                _nat_rec(motive, case_refl, case_step, nvar("m")))
     b.add_theorem("zero_le", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+    # le_refl : forall n, n <= n   (the Nat.le.refl constructor)
+    ty = npi("n", Nat, napp(nconst("Nat.le"), nvar("n"), nvar("n")))
+    val = nlam("n", Nat, napp(nconst("Nat.le.refl"), nvar("n")))
+    b.add_theorem("le_refl", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+    # le_step : forall n m, n <= m -> n <= succ m   (the Nat.le.step
+    # constructor: this is the eliminator's step rule, exposed as a lemma)
+    ty = npi("n", Nat,
+             npi("m", Nat,
+                 nimp(napp(nconst("Nat.le"), nvar("n"), nvar("m")),
+                      napp(nconst("Nat.le"), nvar("n"), _succ(nvar("m"))))))
+    val = nlam("n", Nat,
+               nlam("m", Nat,
+                    nlam("h", napp(nconst("Nat.le"), nvar("n"), nvar("m")),
+                         napp(nconst("Nat.le.step"), nvar("n"), nvar("m"),
+                              nvar("h")))))
+    b.add_theorem("le_step", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+    # le_succ : forall n, n <= succ n
+    ty = npi("n", Nat,
+             napp(nconst("Nat.le"), nvar("n"), _succ(nvar("n"))))
+    val = nlam("n", Nat,
+               napp(nconst("Nat.le.step"), nvar("n"), nvar("n"),
+                    napp(nconst("Nat.le.refl"), nvar("n"))))
+    b.add_theorem("le_succ", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+    # le_trans : forall a b c, a <= b -> b <= c -> a <= c
+    # by recursion on the second hypothesis, with motive `fun k => a <= k`
+    ty = npi("a", Nat,
+             npi("b", Nat,
+                 npi("c", Nat,
+                     nimp(napp(nconst("Nat.le"), nvar("a"), nvar("b")),
+                          nimp(napp(nconst("Nat.le"), nvar("b"), nvar("c")),
+                               napp(nconst("Nat.le"), nvar("a"),
+                                    nvar("c")))))))
+    # the motive of an indexed family takes the index *and* the target
+    motive = nlam("k", Nat,
+                  nlam("t", napp(nconst("Nat.le"), nvar("b"), nvar("k")),
+                       napp(nconst("Nat.le"), nvar("a"), nvar("k"))))
+    case_refl = nvar("h1")
+    case_step = nlam("m", Nat,
+                     nlam("h", napp(nconst("Nat.le"), nvar("b"), nvar("m")),
+                          nlam("ih",
+                               napp(nconst("Nat.le"), nvar("a"), nvar("m")),
+                               napp(nconst("Nat.le.step"), nvar("a"),
+                                    nvar("m"), nvar("ih")))))
+    val = nlam("a", Nat,
+               nlam("b", Nat,
+                    nlam("c", Nat,
+                         nlam("h1",
+                              napp(nconst("Nat.le"), nvar("a"), nvar("b")),
+                              nlam("h2",
+                                   napp(nconst("Nat.le"), nvar("b"),
+                                        nvar("c")),
+                                   napp(nconst("Nat.le.rec"), nvar("b"),
+                                        motive, case_refl, case_step,
+                                        nvar("c"), nvar("h2")))))))
+    b.add_theorem("le_trans", to_de_brujin(ty, []), to_de_brujin(val, []))

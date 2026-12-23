@@ -17,6 +17,7 @@ from pylean.kernel import (
     Const,
     Var,
     App,
+    Pi,
     app_n,
     unfold_app,
     Reducer,
@@ -43,6 +44,13 @@ SIMPLE_SIMP_LEMMAS = [
     ("right_distrib", False),   # a * (b + c) = a * b + a * c
     ("add_comm", True),         # n + m = m + n   (ordered)
     ("mul_comm", True),         # n * m = m * n   (ordered)
+    # order lemmas: propositions rather than equations, so they are closing
+    # rules (see _try_close_lemma) instead of rewrite rules
+    ("le_refl", False),         # n <= n
+    ("le_succ", False),         # n <= succ n
+    ("zero_le", False),         # 0 <= m
+    ("le_step", False),         # n <= m -> n <= succ m
+    ("le_trans", False),        # a <= b -> b <= c -> a <= c
 ]
 
 
@@ -108,6 +116,11 @@ def simp_goal(state) -> bool:
             if decl is None:
                 continue
             if _try_rewrite_lemma(state, lemma_name, decl.type, ordered):
+                stepped = True
+                progress = True
+                consecutive_no_progress = 0
+                break
+            if _try_close_lemma(state, lemma_name, decl.type):
                 stepped = True
                 progress = True
                 consecutive_no_progress = 0
@@ -210,6 +223,109 @@ def _contains(haystack: Expr, needle: Expr) -> bool:
         if node == needle:
             return True
     return False
+
+
+def _lemma_conclusion(lemma_ty: Expr):
+    """``(number of binders, conclusion)`` of a lemma's Pi telescope."""
+    binders = 0
+    ty = lemma_ty
+    while isinstance(ty, Pi):
+        binders += 1
+        ty = ty.codomain
+    return binders, ty
+
+
+def _telescope_domain(lemma_ty: Expr, i: int) -> Expr:
+    """The type of binder ``i`` (0 = outermost), under the whole telescope."""
+    ty = lemma_ty
+    for _ in range(i):
+        ty = ty.codomain
+    return ty.domain
+
+
+def _merge_binding(a, b):
+    out = dict(a)
+    for key, value in b.items():
+        if key in out and out[key] != value:
+            return None
+        out[key] = value
+    return out
+
+
+def _solve_binders_from_context(state, domains, num_binders, binding):
+    """Fill unbound lemma binders from the local hypotheses.
+
+    A binder whose type mentions another unbound binder (``le_trans``'s
+    ``b``, which appears in both proof arguments) is left to the pass that
+    matches those arguments: ``match`` treats every unbound binder as a
+    pattern variable, so matching ``a <= b`` against a hypothesis binds
+    ``b`` as a side effect.  The final kernel check of the assembled proof
+    is what makes a wrong guess harmless - it only fails the tactic.
+    """
+    from pylean.automation.matching import match
+    from pylean.kernel.substitution import lift
+    hypotheses = state.current.hyps()
+    binding = dict(binding)
+    changed = True
+    while changed:
+        changed = False
+        # innermost binder first: the proof arguments sit last in the
+        # telescope and are what binds the data arguments they mention.
+        # ``pos`` is the binder's position (0 = outermost); ``at`` is its
+        # pattern index, which is what binding and match use (0 = innermost).
+        for pos in range(num_binders - 1, -1, -1):
+            at = num_binders - 1 - pos
+            if at in binding:
+                continue
+            # domains[pos] lives under ``pos`` binders; lift it to the whole
+            # telescope so its Var indices mean what match's pattern indices
+            # mean
+            pattern = lift(domains[pos], num_binders - pos)
+            for idx, decl in reversed(hypotheses):
+                found = match(pattern, decl.type, num_binders)
+                if found is None:
+                    continue
+                merged = _merge_binding(binding, found)
+                if merged is None:
+                    continue
+                merged[at] = decl.value if decl.value is not None else Var(idx)
+                binding = merged
+                changed = True
+                break
+    return binding
+
+
+def _try_close_lemma(state, lemma_name: str, lemma_ty: Expr) -> bool:
+    """Close the current goal with a non-equational lemma, if it applies.
+
+    ``le_refl : forall n, n <= n`` is not a rewrite rule, but it is a proof of
+    every instance of its conclusion.  The conclusion is matched against the
+    goal, remaining binders are filled from the local hypotheses, and the
+    instantiated proof is kernel-checked before it is assigned - a failing
+    check just means "not applicable".
+    """
+    from pylean.automation.matching import match, instantiate_proof
+    red = Reducer(state.env)
+    g = state.current
+    goal_ty = red.whnf(g.ty)
+    num_binders, conclusion = _lemma_conclusion(lemma_ty)
+    found = match(conclusion, goal_ty, num_binders)
+    if found is None:
+        return False
+    domains = [_telescope_domain(lemma_ty, i) for i in range(num_binders)]
+    binding = _solve_binders_from_context(state, domains, num_binders, found)
+    if any(i not in binding for i in range(num_binders)):
+        return False
+    proof = state.env.get(lemma_name).value
+    concrete = instantiate_proof(proof, binding, num_binders)
+    tc = TypeChecker(state.env, metas=state.metas)
+    try:
+        tc.check(concrete, g.ty, g.ctx)
+    except (TacticError, KernelError):
+        return False
+    state.assign_current(concrete)
+    state.record("simp")
+    return True
 
 
 def _rewrite_with(state, ty, lhs, rhs, proof, label) -> None:

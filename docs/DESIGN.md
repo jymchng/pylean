@@ -189,6 +189,14 @@ discipline:
   same normal form and the same closed/open verdict to the goal however it
   was assembled; `tests/automation/test_simp_determinism.py` pins that by
   simplifying each goal under the default order and a fixed-seed shuffle.
+  The set also carries the order lemmas `le_refl`, `le_succ`, `zero_le`,
+  `le_step` and `le_trans`: `Nat.le` is its own inductive, so those are
+  propositions rather than equations and are closing rules, not rewrites -
+  `_try_close_lemma` matches a lemma's conclusion against the goal and
+  fills the remaining arguments from the local hypotheses (`le_trans` is
+  what closes a goal like `x <= y -> y <= z -> x <= z`). A goal that is
+  not true stays open; `tests/automation/test_simp_order.py` pins each
+  closure, the negative goals, and that the order lemmas are axiom-free.
 - **`tauto`** (`automation/tauto.py`) is a depth-limited intuitionistic
   propositional search built from ordinary tactics (`MAX_DEPTH = 12`).
 - **`norm_num`** (`automation/arithmetic.py`) evaluates closed `Nat`

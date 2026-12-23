@@ -66,6 +66,7 @@ from pylean.verification.weakest_precondition import (
     Break,
     Continue,
     Fail,
+    Noop,
     wp,
     safety_obligations,
 )
@@ -407,7 +408,32 @@ class _BodyTranslator:
             return self.translate_try(s, scope), scope
         if isinstance(s, (pyast.Import, pyast.ImportFrom, pyast.Pass)):
             return [], scope
+        if isinstance(s, pyast.Expr):
+            return self.translate_expr_stmt(s, scope)
         raise ValueError("unsupported statement: " + type(s).__name__)
+
+    def translate_expr_stmt(
+            self, s: pyast.Expr,
+            scope: Dict[str, Sym]) -> Tuple[List, Dict[str, Sym]]:
+        """Translate a bare expression statement.
+
+        Only ``print(...)`` is modelled: it changes no state, so it becomes a
+        ``Noop`` carrying its translated operands.  The operands are kept
+        (rather than the statement being dropped) because they are still
+        evaluated: the safety walk reads them for index-bounds and division
+        obligations.  Anything else stays unsupported by name - a docstring
+        is an ``Expr`` too, and is not silently swallowed.
+        """
+        call = s.value
+        if not (isinstance(call, pyast.Call)
+                and isinstance(call.func, pyast.Name)
+                and call.func.id == "print"):
+            raise ValueError("unsupported statement: Expr")
+        args = [_translate_expr(a.value if isinstance(a, pyast.Starred) else a,
+                                scope)
+                for a in call.args]
+        args.extend(_translate_expr(k.value, scope) for k in call.keywords)
+        return [Noop(args)], scope
 
     def translate_try(self, s: pyast.Try, scope: Dict[str, Sym]) -> List:
         """Translate a `try`/`except ZeroDivisionError` into the `if` rule.

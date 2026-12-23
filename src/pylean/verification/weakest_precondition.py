@@ -145,6 +145,19 @@ class Continue:
 
 
 @dataclass
+class Noop:
+    """An expression statement that changes no state (``print(...)``).
+
+    Its wp is its continuation, but its operands are still evaluated, so the
+    safety walk has to see them: ``print(a[i])`` has the same index-bounds
+    obligation as any other ``a[i]``.  Keeping the translated operands in the
+    statement is what lets the walk find them after the print itself is gone.
+    """
+
+    exprs: List[Sym] = field(default_factory=list)
+
+
+@dataclass
 class Fail:                        # an unsupported construct
     reason: str
 
@@ -368,6 +381,12 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         obligations.append((_loop_kind("loop exit", stmt), exit_wp))
         return simplify(And(inv, Implies(negate(stmt.cond), tail_wp)))
 
+    if isinstance(stmt, Noop):
+        # The operands were evaluated, but nothing is bound: the state after
+        # it is the state before it.  Their safety obligations are the
+        # separate walk's (see safety_obligations), not this one's.
+        return Q
+
     if isinstance(stmt, Assert):
         # wp(assert cond, Q) = cond and (cond -> Q): the condition has to
         # hold here, and the continuation may assume it.  Keeping the
@@ -545,6 +564,12 @@ def safety_obligations(stmts: List,
                 _expr_safety(s.cond, simplify(And(guard, s.invariant)),
                              obligations)
                 walk(s.body, simplify(And(guard, And(s.invariant, s.cond))))
+            elif isinstance(s, Noop):
+                # The operands of a no-op are still evaluated, left to right,
+                # so their subscripts and divisors are obligations even though
+                # the statement itself changes nothing.
+                for expr in s.exprs:
+                    _expr_safety(expr, guard, obligations)
             elif isinstance(s, Assert):
                 # `assert cond` evaluates cond on this path before it can
                 # fail, so its safety obligations are the condition's, in

@@ -126,3 +126,34 @@ def test_a_nested_mutual_member_is_rejected_too(env):
             MutualInductive("Odd", [("Odd.succ", Pi("e", even, odd))], U),
         ])
     assert "not strictly positive" in exc.value.message
+
+
+def test_the_direct_field_gets_the_plain_induction_hypothesis(env):
+    """The recursor argument for a direct field, pinned exactly.
+
+    The IH is the motive at the field itself - no mapping, no container - which
+    is the shape a nested field cannot have.
+    """
+    declare_inductive(
+        env, "Tree", (), [], [],
+        [("Tree.leaf", TREE), ("Tree.node", Pi("t", TREE, TREE))],
+        U)
+    text = env.get("Tree.rec").type.to_string()
+    assert ("(case_node : (t : Tree) -> (ih_t : (motive t)) -> "
+            "(motive (Tree.node t)))") in text
+
+
+def test_a_container_of_a_non_recursive_type_is_an_ordinary_argument(env):
+    """`List Nat` is a field, but Nat is not the inductive: no IH is built.
+
+    This is the other side of the rule - a container is not what decides the
+    IH, the occurrence of the inductive inside it is - and the pinned string
+    shows there is no `ih_` binder at all.
+    """
+    declare_inductive(
+        env, "Tree", (), [], [],
+        [("Tree.leaf", TREE), ("Tree.node", Pi("children", _list(NAT), TREE))],
+        U)
+    text = env.get("Tree.rec").type.to_string()
+    assert ("(case_node : (children : ({List 1} Nat)) -> "
+            "(motive (Tree.node children)))") in text

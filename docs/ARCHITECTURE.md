@@ -115,6 +115,12 @@ constructor Tree.node: recursive occurrence of Tree in field 'children' is not s
 leaving nothing of the declaration in the environment. `List Nat -> Tree` and
 a direct `Tree -> Tree` are accepted as controls, and a nested *member* of a
 mutual block (`Even.node : List Odd -> Even`) is refused the same way. The
+recursor argument those controls produce is pinned exactly as a string: a
+direct field is `(t : Tree) -> (ih_t : (motive t)) -> (motive (Tree.node t))`,
+while a container of a type that is not the inductive gets an ordinary
+argument - `(children : ({List 1} Nat)) -> (motive (Tree.node children))` with
+no `ih_` binder at all - so what decides the IH is the occurrence of the
+inductive *inside* the container, not the container itself. The
 reason is that the kernel generates an induction hypothesis only for a direct
 occurrence of a member applied to its own parameters (indexed and mutual
 blocks included); for a nested occurrence the IH would have to map the

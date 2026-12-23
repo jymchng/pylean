@@ -27,6 +27,8 @@ kernel's ``to_string``, which this card does not do.
 
 import pytest
 
+from tests.helpers import census
+
 from pylean.cli.certificate import CertificateError, parse_term
 from pylean.kernel import (
     App,
@@ -59,11 +61,8 @@ def _roundtrip(expr):
 # the whole standard library
 # ---------------------------------------------------------------------------
 
-# The census this test was measured at: 85 declarations, 49 of which carry a
-# value (the theorem and def declarations).  Pinned so a stdlib change is
-# re-measured instead of silently shrinking what the round-trip covers.
-EXPECTED_DECLARATIONS = 85
-EXPECTED_TERMS = 136
+# The census is a floor, not an exact count (tests/helpers/census.py): a
+# stdlib addition must not need an edit here, while a removal has to fail.
 
 
 def test_every_stdlib_declaration_roundtrips(env):
@@ -90,8 +89,8 @@ def test_every_stdlib_declaration_roundtrips(env):
                 failures.append("%s %s: %r reads back as %r"
                                 % (name, label, text, rebuilt.to_string()))
     assert failures == []
-    assert len(names) == EXPECTED_DECLARATIONS
-    assert terms == EXPECTED_TERMS
+    assert len(names) >= census.MIN_DECLARATIONS
+    assert terms >= census.MIN_TERMS
 
 
 # ---------------------------------------------------------------------------

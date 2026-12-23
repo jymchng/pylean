@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+from tests.helpers import census
+
 import pylean.cli.main  # noqa: F401  (loads the module; the package attr
 # ``pylean.cli.main`` is shadowed by the re-exported ``main`` function)
 from pylean.cli.main import (
@@ -900,7 +902,11 @@ def test_search_lists_all_matches(capsys):
                      "zero_mul", "succ_mul", "mul_comm", "mul_one",
                      "one_mul"):
         assert expected in out
-    assert out.strip().endswith("(9 match(es))")
+    lines = out.strip().splitlines()
+    # the count line agrees with the names listed above it, and the list is a
+    # floor (tests/helpers/census.py): a new `mul` declaration needs no edit
+    assert lines[-1] == "(%d match(es))" % (len(lines) - 1)
+    assert len(lines) - 1 >= census.MIN_SEARCH_MUL
 
 
 def test_build_parser_search_json_flag():
@@ -932,7 +938,7 @@ def test_search_json_many_matches_keep_the_human_order(capsys):
     human = capsys.readouterr().out.splitlines()
     assert [entry["name"] for entry in payload] == human[:-1]
     assert human[-1] == "(%d match(es))" % len(payload)
-    assert len(payload) == 9
+    assert len(payload) >= census.MIN_SEARCH_MUL
     for entry in payload:
         assert set(entry) == {"name", "kind", "type"}
         assert entry["kind"] in ("def", "theorem", "axiom", "inductive",

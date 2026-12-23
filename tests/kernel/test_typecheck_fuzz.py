@@ -34,6 +34,8 @@ finish in well under a second.
 
 import random
 
+from tests.helpers import census
+
 from pylean.kernel import (
     App,
     Const,
@@ -46,7 +48,6 @@ from pylean.kernel import (
     Var,
     level_zero,
 )
-from pylean.kernel.environment import TheoremDecl
 
 # The seed and the per-declaration mutation count are fixed so a failure is
 # reproducible. Each declaration draws from its own stream, seeded by the run
@@ -179,10 +180,11 @@ def _run_fuzz(env, seed=SEED, per_decl=MUTANTS_PER_DECL):
     mutant that is not definitionally equal to the original.
     """
     tc = TypeChecker(env)
-    decls = [env.find(n) for n in sorted(env.decl_names())]
-    proofs = [d for d in decls
-              if isinstance(d, TheoremDecl) and d.value is not None]
-    assert proofs, "the standard library has no theorem proof terms to mutate"
+    proofs = census.theorem_proofs(env)
+    # a floor, not an exact count (tests/helpers/census.py): a new theorem
+    # widens the sweep without an edit here, a removed one fails it
+    assert len(proofs) >= census.MIN_PROOFS, \
+        "the standard library has fewer theorem proof terms than the floor"
     const_names = sorted(env.decl_names())
 
     # Baseline: every original must be accepted, or a rejection below would
@@ -224,10 +226,7 @@ def _run_fuzz(env, seed=SEED, per_decl=MUTANTS_PER_DECL):
 
 def _mutant_count(env):
     """How many mutants the sweep runs: one stream per theorem proof term."""
-    proofs = [env.find(n) for n in sorted(env.decl_names())]
-    proofs = [d for d in proofs
-              if isinstance(d, TheoremDecl) and d.value is not None]
-    return len(proofs) * MUTANTS_PER_DECL
+    return len(census.theorem_proofs(env)) * MUTANTS_PER_DECL
 
 
 def test_kernel_never_accepts_an_ill_typed_mutation(stdlib_env):

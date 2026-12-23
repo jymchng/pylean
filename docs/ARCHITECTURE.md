@@ -76,6 +76,13 @@ fields. `tests/kernel/test_inductives.py` pins each side - two constructors
 kernel with a type mismatch when a `Type` motive is applied, while a single
 constructor of proof fields (`And2`) and a `Type` inductive (`Nat`) accept one.
 
+Strict positivity is pinned in `tests/kernel/test_inductives.py`: an occurrence
+of the inductive in the domain of a function-typed constructor field
+(`Bad.mk : (Bad -> Nat) -> Bad`) and a nested occurrence inside another type
+constructor's argument (`Nested.mk : Maybe Nested -> Nested`) both raise
+`PositiveOccurrenceError` with the kernel's message, while a direct recursive
+argument (`Tree.node : Tree -> Tree`) is accepted.
+
 The environment is append-only and imports are idempotent: admitting a
 declaration that is identical to the one already stored (same class, universe
 parameters, type and value) is a no-op that returns the stored declaration and

@@ -289,6 +289,14 @@ def _wp(stmt, Q: Sym, obligations, loop=None) -> Sym:
                         Lt(post, stmt.variant))))
                 obligations.append((_loop_kind("termination variant", stmt),
                                     decrease))
+        # exit: on leaving the loop the state satisfies the invariant and the
+        # negated guard, and that is what has to establish Q.  It is its own
+        # obligation (with the invariant in the premise) because the main
+        # postcondition alone would check Q without assuming I, reporting a
+        # true postcondition as FAILED -- or, if Q were dropped, accepting a
+        # loop whose exit state does not satisfy it.
+        exit_wp = simplify(Implies(And(ambient, Not(stmt.cond)), Q))
+        obligations.append((_loop_kind("loop exit", stmt), exit_wp))
         return simplify(And(inv, Implies(Not(stmt.cond), Q)))
 
     if isinstance(stmt, Assert):

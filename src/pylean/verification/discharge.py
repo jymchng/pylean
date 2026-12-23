@@ -84,8 +84,11 @@ def _is_trivially_valid(premise: Sym, conclusion: Sym) -> bool:
     if isinstance(conclusion, BoolVal):
         return conclusion.value is True
     if isinstance(conclusion, And):
+        # the left conjunct, once proved, is a hypothesis for the right one:
+        # a loop's wp is `I and (not C -> Q)`, and Q is only provable from I.
         return (_is_trivially_valid(premise, conclusion.left)
-                and _is_trivially_valid(premise, conclusion.right))
+                and _is_trivially_valid(And(premise, conclusion.left),
+                                        conclusion.right))
     if isinstance(conclusion, Implies):
         return _is_trivially_valid(And(premise, conclusion.left),
                                    conclusion.right)

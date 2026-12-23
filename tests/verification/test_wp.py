@@ -142,6 +142,23 @@ class TestWpSimpleStatements:
                        Eq(Var("__result__"), IntVal(2)))
         assert result == Eq(Add(Var("x"), IntVal(1)), IntVal(2))
 
+    def test_a_return_in_a_loop_body_is_checked_against_the_function_postcondition(self):
+        """The While rule gives its body the invariant as the loop's own
+        postcondition, but a `return` leaves the *function*: its obligation is
+        the function postcondition. Pinned exactly with a postcondition the
+        returned `1` cannot satisfy - if the return were checked against I, the
+        `c` branch below would be `True` instead of `False`."""
+        I = Le(IntVal(0), Var("i"))
+        cond = Lt(Var("i"), IntVal(2))
+        loop = While(cond, [If(Var("c"), [Return(IntVal(1))], [])], I)
+        _, obligations = wp([loop], Eq(Var("__result__"), IntVal(2)))
+        preserve = [f for label, f in obligations
+                    if label.startswith("loop invariant preservation")]
+        assert preserve == [Implies(
+            And(I, cond),
+            And(Implies(Var("c"), BoolVal(False)),
+                Implies(Not(Var("c")), I)))]
+
     def test_every_return_is_checked_against_the_postcondition(self):
         """A `return` is terminal: its wp is the postcondition at that exit,
         not the wp of the statements after it (which are unreachable from

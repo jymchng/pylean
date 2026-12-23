@@ -603,6 +603,32 @@ def early_return_keeps_invariant(x: int) -> int:
     return x
 
 
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 0)
+def loop_return_breaks_post(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i = i + 1
+        if i == 1:
+            return 5
+    return 0
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda result: result == 0)
+def loop_return_keeps_post(n: int) -> int:
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i = i + 1
+        if i == 1:
+            return 0
+    return 0
+
+
 class TestLambdaTranslation:
     def test_lambda_body_expr_finds_the_lambda(self):
         body = vc._lambda_body_expr(increment.__pylean_requires__[0])
@@ -1709,3 +1735,33 @@ class TestFunctionInvariantAtEveryExit:
         assert report.verified is True
         assert [(o.kind, o.status) for o in report.obligations] == \
             [("postcondition", "VERIFIED")]
+
+
+# ---------------------------------------------------------------------------
+# a `return` inside a loop body leaves the function
+# ---------------------------------------------------------------------------
+
+class TestReturnInsideLoop:
+    """The loop invariant is the loop's postcondition, not the function's.
+
+    A `return` in the body is an exit from the function, so it is checked
+    against `@ensures`; the pair below is a return that satisfies the invariant
+    (`i >= 0`) but not the postcondition, and its fixed counterpart.
+    """
+
+    def test_a_return_that_satisfies_the_invariant_but_not_the_postcondition_is_failed(self):
+        report = verify_program(loop_return_breaks_post)
+        assert report.verified is False
+        preserve = [o for o in report.obligations
+                    if o.kind.startswith("loop invariant preservation")]
+        assert len(preserve) == 1
+        assert preserve[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_a_return_that_satisfies_the_postcondition_verifies(self):
+        report = verify_program(loop_return_keeps_post)
+        assert report.verified is True
+        preserve = [o for o in report.obligations
+                    if o.kind.startswith("loop invariant preservation")]
+        assert len(preserve) == 1
+        assert preserve[0].status == "VERIFIED"

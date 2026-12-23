@@ -1,18 +1,23 @@
-"""Mutually recursive inductives in the kernel: not supported, and rejected.
+"""Mutually recursive inductives in the kernel: the single-inductive boundary.
 
 The question is the one after indexed families (``test_indexed_inductive.py``):
 can a pair be declared together, each with a constructor taking the other?
+The *block* API that does declare them is ``declare_mutual_inductives``
+(``test_mutual_block.py``); this file measures what the ordinary single
+``declare_inductive`` does with the same source, which is the boundary the
+block was built around.
 
     Even: zero : Even, succ : Odd -> Even
     Odd:  succ : Even -> Odd
 
-The answer is **no**, and it is measured rather than described:
-``declare_inductive`` validates and installs one inductive at a time against
-the environment as it stands, so the second name of a mutual pair does not
-exist when the first one's constructors are checked. Whichever order is tried,
-the kernel reports ``unknown constant '<the other>'`` (kind
-``unknown-constant``) and installs nothing - a half-declared mutual block is
-not even reachable, which is what matters for soundness.
+For the single-inductive API the answer is **no**, and it is measured rather
+than described: ``declare_inductive`` validates and installs one inductive at a
+time against the environment as it stands, so the second name of a mutual pair
+does not exist when the first one's constructors are checked. Whichever order
+is tried, the kernel reports ``unknown constant '<the other>'`` (kind
+``unknown-constant``) and installs nothing. A mutual block needs the API in
+``test_mutual_block.py``, which installs every header before validating any of
+them.
 
 The boundary is pinned in both directions so the answer is "single-inductive"
 and not "cannot refer to another inductive at all": a constructor may have a

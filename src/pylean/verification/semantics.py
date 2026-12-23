@@ -322,6 +322,24 @@ def simplify(e: Sym) -> Sym:
     return e
 
 
+def negate(e: Sym) -> Sym:
+    """A negation pushed through the boolean connectives (De Morgan).
+
+    ``not (a and b)`` and ``not a or not b`` are the same proposition, but the
+    pushed form is what a short-circuit guard means on exit - the second
+    operand of ``and`` was not evaluated when the first failed - and it is the
+    form the discharger's syntactic rules can read.  Double negation is
+    removed; anything else is ``Not(e)``.
+    """
+    if isinstance(e, Not):
+        return e.inner
+    if isinstance(e, And):
+        return Or(negate(e.left), negate(e.right))
+    if isinstance(e, Or):
+        return And(negate(e.left), negate(e.right))
+    return Not(e)
+
+
 def to_string(e: Sym) -> str:
     if isinstance(e, IntVal):
         return str(e.value)

@@ -3,10 +3,12 @@
 What it demonstrates
 --------------------
 * Verification is not all-or-nothing per function, but it never lies:
-  ``safe_div`` gets a **division-safety** obligation (the divisor might be
-  zero) that the built-in discharger cannot prove, while its
+  ``unguarded_div`` gets a **division-safety** obligation (the divisor might
+  be zero) that the built-in discharger cannot prove, while its
   postcondition -- an identity after substitution -- is VERIFIED.  The
   report is therefore PARTIALLY VERIFIED, and ``report.verified`` is False.
+  (``@requires(lambda a, b: b != 0)`` would make it fully VERIFIED instead:
+  the precondition is assumed by the safety walk.)
 * ``wrong`` claims ``result == 42`` for a function that returns its input:
   the obligation is FAILED, the result line says so, and nothing is
   claimed beyond that.
@@ -15,17 +17,16 @@ What it demonstrates
 
 Expected outcome
 ----------------
-``PARTIALLY VERIFIED`` for safe_div and ``FAILED`` for wrong; exits 0
+``PARTIALLY VERIFIED`` for unguarded_div and ``FAILED`` for wrong; exits 0
 (the example asserts the honest statuses instead of requiring success).
 """
 
-from pylean.verification import contract, ensures, requires, verify_program
+from pylean.verification import contract, ensures, verify_program
 
 
 @contract
-@requires(lambda a, b: b != 0)
 @ensures(lambda a, b, result: result == a // b)
-def safe_div(a: int, b: int) -> int:
+def unguarded_div(a: int, b: int) -> int:
     return a // b
 
 
@@ -35,7 +36,7 @@ def wrong(x: int) -> int:
     return x
 
 
-div_report = verify_program(safe_div)
+div_report = verify_program(unguarded_div)
 print(div_report.render())
 print()
 

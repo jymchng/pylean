@@ -82,6 +82,12 @@ def safe_div(a: int, b: int) -> int:
 
 
 @contract
+@ensures(lambda a, b, result: result == a // b)
+def unsafe_div(a: int, b: int) -> int:
+    return a // b
+
+
+@contract
 @ensures(lambda x, result: result == x // 2)
 def half(x: int) -> int:
     return x // 2
@@ -1252,11 +1258,20 @@ class TestVerifyProgram:
         assert len(report.obligations) == 1
         assert report.obligations[0].kind == "postcondition"
 
-    def test_safe_division_is_only_partially_verified(self):
-        """The kernel cannot discharge the dynamic divisor guard, so the
-        division-safety obligation stays FAILED while the postcondition
-        (an identity) is VERIFIED -- the report never lies."""
+    def test_safe_division_is_verified_under_its_precondition(self):
+        """`@requires(b != 0)` is assumed by the safety walk, so the divisor
+        guard is discharged and the whole report is VERIFIED."""
         report = verify_program(safe_div)
+        assert report.verified is True
+        kinds = [(o.kind, o.status) for o in report.obligations]
+        assert kinds == [("division safety", "VERIFIED"),
+                         ("postcondition", "VERIFIED")]
+
+    def test_division_without_a_precondition_stays_failed(self):
+        """With no `@requires` there is no entry fact: the same division is
+        FAILED while the postcondition (an identity) is VERIFIED -- the report
+        never lies."""
+        report = verify_program(unsafe_div)
         assert report.verified is False
         assert report.partially_verified is True
         kinds = [(o.kind, o.status) for o in report.obligations]
@@ -1266,8 +1281,8 @@ class TestVerifyProgram:
         assert failed.detail.startswith("not discharged automatically")
 
     def test_render_of_partially_verified_report(self):
-        text = verify_program(safe_div).render()
-        assert "Function: safe_div" in text
+        text = verify_program(unsafe_div).render()
+        assert "Function: unsafe_div" in text
         assert "[FAILED] division safety" in text
         assert "[VERIFIED] postcondition" in text
         assert "Result:  PARTIALLY VERIFIED" in text
@@ -1900,7 +1915,7 @@ class TestObligationOrder:
     def test_safety_before_postcondition(self):
         """A second golden list: the safety obligation precedes the
         postcondition, and both keep their status."""
-        report = verify_program(safe_div)
+        report = verify_program(unsafe_div)
         assert [(o.kind, o.status) for o in report.obligations] == [
             ("division safety", "FAILED"),
             ("postcondition", "VERIFIED"),

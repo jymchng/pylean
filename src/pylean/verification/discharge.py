@@ -10,16 +10,19 @@ The default discharger tries, in order:
    linear equalities/inequalities over non-negative integer variables
    are attempted with the kernel's arithmetic normaliser; success yields
    a real proof certificate.
-3. *optional external solvers* (see :mod:`pylean.solvers`) -- their
-   answers are reported as ``UNVERIFIED (solver)`` and are never treated
-   as theorems (no certificate reconstruction is available yet).
+3. *optional external solvers* (see :mod:`pylean.solvers`, used by
+   :func:`solver_discharger`) -- their answers are reported as
+   ``UNVERIFIED (solver: <backend>)`` with the reason they are not proofs,
+   and are never treated as theorems (no certificate reconstruction is
+   available yet).  A solver that finds a counterexample leaves the
+   obligation ``FAILED``.
 
 Everything else stays FAILED -- the report never lies.
 """
 
 from __future__ import annotations
 
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from pylean.verification.semantics import (
     Sym,
@@ -36,6 +39,8 @@ from pylean.verification.semantics import (
     Add,
     Sub,
     Mul,
+    FloorDiv,
+    Mod,
     Neg,
     simplify,
     to_string,
@@ -64,6 +69,96 @@ def default_discharger(formula: Sym) -> Tuple[str, str, List[str]]:
     return ("FAILED",
             "not discharged automatically (a manual proof or a trusted "
             "certificate is required)", [])
+
+
+# ---------------------------------------------------------------------------
+# optional solver backends
+# ---------------------------------------------------------------------------
+
+def solver_discharger(formula: Sym) -> Tuple[str, str, List[str]]:
+    """Discharge one obligation, then ask the optional solvers.
+
+    The kernel-backed answer is tried first and kept when it decides the
+    obligation.  Only an undecided one is handed to the registered backends
+    (see :mod:`pylean.solvers`), as the SMT-LIB script of its negation:
+
+    * ``unsat`` -- the negation has no model, so the obligation is the
+      :func:`~pylean.solvers.try_all` kind of "valid but not proved":
+      ``UNVERIFIED (solver: <backend>)`` with the reason it is not a
+      theorem (no certificate reconstruction).  Never ``VERIFIED``.
+    * ``sat`` -- a model of the negation is a counterexample, so the
+      obligation stays ``FAILED``, now with that reason.
+    * ``unknown``/no answer -- the obligation keeps its current wording.
+
+    This is a separate discharger rather than the default one on purpose:
+    consulting a solver changes the status of every undecided obligation
+    (``FAILED`` becomes ``UNVERIFIED (solver: ..)``), and the default
+    report is pinned as it is.
+    """
+    status, detail, axioms = default_discharger(formula)
+    if status != "FAILED":
+        return status, detail, axioms
+    script = smt_of(Not(simplify(formula)))
+    if script is None:
+        return status, detail, axioms
+    from pylean import solvers
+    for name in solvers.available_backends():
+        answer = solvers.query(name, script)
+        if answer is None:
+            continue
+        if answer == "unsat":
+            return ("UNVERIFIED (solver: %s)" % name,
+                    "the solver answered unsat; no certificate "
+                    "reconstruction", [])
+        if answer == "sat":
+            return ("FAILED",
+                    "the solver found a counterexample (answered sat)", [])
+    return status, detail, axioms
+
+
+def smt_of(e: Sym) -> Optional[str]:
+    """SMT-LIB text for ``e``, or None outside the supported fragment.
+
+    Free integer variables are declared as ``Int`` and the expression is
+    asserted, so the script is a complete query (``check-sat``) rather than a
+    fragment to be wrapped by the caller.  List operations and the boolean
+    connectives a backend may not parse are outside the fragment.
+    """
+    body = _smt_term(e)
+    if body is None:
+        return None
+    lines = []
+    for name in free_vars(e):
+        lines.append("(declare-const %s Int)" % name)
+    lines.append("(assert %s)" % body)
+    lines.append("(check-sat)")
+    return "\n".join(lines)
+
+
+def _smt_term(e: Sym) -> Optional[str]:
+    if isinstance(e, IntVal):
+        return str(e.value) if e.value >= 0 else "(- %d)" % -e.value
+    if isinstance(e, Var):
+        return e.name
+    if isinstance(e, BoolVal):
+        return "true" if e.value else "false"
+    if isinstance(e, Neg):
+        inner = _smt_term(e.inner)
+        return None if inner is None else "(- %s)" % inner
+    if isinstance(e, Not):
+        inner = _smt_term(e.inner)
+        return None if inner is None else "(not %s)" % inner
+    if isinstance(e, (Add, Sub, Mul, FloorDiv, Mod, Eq, Lt, Le, And, Or,
+                      Implies)):
+        left = _smt_term(e.left)
+        right = _smt_term(e.right)
+        if left is None or right is None:
+            return None
+        op = {Add: "+", Sub: "-", Mul: "*", FloorDiv: "div", Mod: "mod",
+              Eq: "=", Lt: "<", Le: "<=", And: "and", Or: "or",
+              Implies: "=>"}[type(e)]
+        return "(%s %s %s)" % (op, left, right)
+    return None
 
 
 def _is_trivially_valid(premise: Sym, conclusion: Sym) -> bool:

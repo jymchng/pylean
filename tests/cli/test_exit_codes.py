@@ -119,6 +119,35 @@ def test_solver_only_answer_is_not_success(monkeypatch, tmp_path, capsys):
             assert "VERIFIED" in out or "verified" in out
 
 
+def test_solver_obligation_json_names_backend_and_reason(monkeypatch, tmp_path,
+                                                        capsys):
+    """--json carries the backend and the reason beside the canonical status,
+    and the human report names the backend in the status."""
+    import pylean.verification as verification
+
+    def solver_only(fn):
+        return VerificationReport(fn.__name__, [
+            Obligation("postcondition", BoolVal(True), "UNVERIFIED (solver)",
+                       detail="no certificate reconstruction",
+                       backend="stub",
+                       reason="no certificate reconstruction")])
+
+    monkeypatch.setattr(verification, "verify_program", solver_only)
+    path = _write(tmp_path, "solver_named.py", VERIFIED_MODULE)
+
+    assert main(["verify-program", path]) == 1
+    out = capsys.readouterr().out
+    assert "[UNVERIFIED (solver: stub)]" in out
+    assert "no certificate reconstruction" in out
+
+    assert main(["verify-program", path, "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    obligation = payload[0]["obligations"][0]
+    assert obligation["status"] == "UNVERIFIED (solver)"
+    assert obligation["backend"] == "stub"
+    assert obligation["reason"] == "no certificate reconstruction"
+
+
 def test_no_contract_functions_is_not_a_failure(tmp_path, capsys):
     """Nothing to verify is exit 0, as documented."""
     path = _write(tmp_path, "plain.py", "def f(x: int) -> int:\n    return x\n")

@@ -474,6 +474,7 @@ def _verify_file(path: str, as_json: bool) -> int:
                 "verified": r.verified,
                 "obligations": [
                     {"kind": o.kind, "status": o.status,
+                     "backend": o.backend, "reason": o.reason,
                      "formula": str(o.formula)}
                     for o in r.obligations],
             })

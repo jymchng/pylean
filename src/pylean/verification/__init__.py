@@ -9,12 +9,12 @@ from pylean.verification.vc_generator import (
     contract, requires, ensures, invariant, verify_program,
     VerificationReport, Obligation,
 )
-from pylean.verification.discharge import default_discharger
+from pylean.verification.discharge import default_discharger, solver_discharger
 
 __all__ = [
     "wp", "safety_obligations", "contract", "requires", "ensures",
     "invariant", "verify_program", "VerificationReport", "Obligation",
-    "default_discharger", "Sym", "Var", "IntVal", "BoolVal", "Eq", "Le",
-    "Lt", "And", "Or", "Not", "Implies", "c", "to_string", "free_vars",
-    "simplify",
+    "default_discharger", "solver_discharger", "Sym", "Var", "IntVal",
+    "BoolVal", "Eq", "Le", "Lt", "And", "Or", "Not", "Implies", "c",
+    "to_string", "free_vars", "simplify",
 ]

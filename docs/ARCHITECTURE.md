@@ -129,17 +129,21 @@ constructor's index arguments are recorded during validation and the recursor
 abstracts over the indices after the parameter telescope, so the index is part
 of both the motive and the case types.
 
-**Mutually recursive** inductives are *not* supported (`tests/kernel/test_mutual_inductives.py`):
-`declare_inductive` validates and installs one inductive at a time against the
-environment as it stands, so a pair where each constructor takes the other
-(`Even.succ : Odd -> Even`, `Odd.succ : Even -> Odd`) cannot be expressed -
-whichever is tried first is rejected with `KernelError: unknown constant
-'<the other>'` (kind `unknown-constant`) and nothing is installed, in either
-order. The boundary is pinned too, so the answer is "single-inductive" rather
-than "cannot refer to another inductive": a field of an inductive declared
-*earlier* is an ordinary field, and its recursor computes. A mutual block would
-need a declaration API that checks both telescopes before installing either,
-which the kernel does not have.
+**Mutually recursive** inductives are supported through an atomic block API
+(`declare_mutual_inductives`, pinned by `tests/kernel/test_mutual_block.py`):
+`Even`/`Odd` are declared together, every header is installed first so each
+member's constructors may name the others, every telescope and constructor is
+validated against the whole block - including strict positivity of every member
+in every field, so `Odd -> Even` is a positive field while
+`(Even -> Odd) -> Even` is rejected - and any failure removes everything the
+block installed, so the environment is left exactly as it was and a
+half-declared block is never observable (the same rollback now also removes a
+recursor, which the single-inductive path used to leave behind). Each member
+gets the ordinary recursor for its own constructors, where a field of another
+member is an ordinary argument: `Even.rec`'s `succ` case receives the `Odd`
+field but no induction hypothesis for it. The *mutual* elimination principle -
+one motive per member, eliminating the pair together, which is what a
+`half`/`to_nat` function by mutual recursion needs - is the remaining step.
 
 `Environment.copy()` is an independent environment: the declaration map, the
 per-kind index, the cached sorted name list, the simp-lemma list, the module

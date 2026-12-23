@@ -212,14 +212,170 @@ def _finish_inductive(env, checker, name, levels, self_levels,
         ctors, ctor_fields, ctor_recursive, ctor_index_args,
         is_prop, large_elim)
     num_min_args = num_params + 1 + len(ctors) + num_indices
-    env.add(RecursorDecl(rec_name, rec_levels, rec_type, name,
-                         num_params, num_indices, 1, num_min_args,
-                         len(ctors)))
+    rec_decl = RecursorDecl(rec_name, rec_levels, rec_type, name,
+                            num_params, num_indices, 1, num_min_args,
+                            len(ctors))
+    env.add(rec_decl)
+    # recorded for rollback like the constructors: a failure after this point
+    # (the recursor's own type check, or a later member of a mutual block)
+    # must leave no recursor behind either.
+    added.append(rec_decl)
 
     # -- 7. the recursor type must itself be well typed ---------------------------
     checker.ensure_type(rec_type)
 
     return ind_decl
+
+
+class MutualInductive:
+    """One member of a mutual block (see :func:`declare_mutual_inductives`)."""
+
+    __slots__ = ("name", "ctors", "sort", "levels", "params", "indices")
+
+    def __init__(self, name: str, ctors: List[Tuple[str, Expr]], sort: Level,
+                 levels: Tuple[str, ...] = (),
+                 params: List[Tuple[str, Expr]] = (),
+                 indices: List[Tuple[str, Expr]] = ()) -> None:
+        self.name = name
+        self.ctors = list(ctors)
+        self.sort = sort
+        self.levels = tuple(levels)
+        self.params = list(params)
+        self.indices = list(indices)
+
+
+def declare_mutual_inductives(env: Environment,
+                              members: List[MutualInductive],
+                              ) -> List[InductiveDecl]:
+    """Declare a block of inductives whose members may refer to each other.
+
+    A block is declared atomically: every member's header is installed
+    first, so a telescope or a constructor of one member can name any other,
+    then every telescope and every constructor is validated, then the
+    constructors and per-member recursors are installed.  Any failure
+    removes every declaration the block installed, so the environment is
+    left exactly as it was - a half-declared mutual block is never
+    observable.
+
+    The rules of the block:
+
+    * every member shares one parameter telescope (same length, and each
+      parameter type definitionally equal to the first member's).  This is
+      what makes the cross-member strict-positivity check exact: it reads a
+      member's parameters as the leading binders of another member's
+      constructor;
+    * strict positivity is checked for every member of the block in every
+      field of every constructor, so ``Odd -> Even`` is a positive field
+      while ``(Even -> Odd) -> Even`` is rejected;
+    * each member gets the ordinary recursor for its own constructors.  A
+      field whose type is another member is an ordinary (non-recursive)
+      field there, so the *mutual* induction hypothesis - one motive per
+      member, eliminating the pair together - is not generated yet; that is
+      recorded in docs/ARCHITECTURE.md.
+    """
+    if not members:
+        return []
+    checker = TypeChecker(env)
+
+    # -- 0. names are fresh, and distinct inside the block ---------------------
+    seen: List[str] = []
+    for m in members:
+        if env.has(m.name) or m.name in seen:
+            raise KernelError("duplicate inductive declaration: " + m.name,
+                              kind="duplicate")
+        seen.append(m.name)
+        for cname, _ in m.ctors:
+            if env.has(cname):
+                raise KernelError("duplicate declaration: " + cname,
+                                  kind="duplicate")
+
+    added = []
+    headers: List[InductiveDecl] = []
+    try:
+        # -- 1. install every header, so members can name each other ----------
+        for m in members:
+            ind_binders = [(p, t, BinderInfo.IMPLICIT)
+                           for p, t in m.params] + \
+                          [(i, t, BinderInfo.IMPLICIT)
+                           for i, t in m.indices]
+            ind_type = build_pi(ind_binders, Sort(m.sort))
+            header = InductiveDecl(m.name, tuple(m.levels), ind_type,
+                                   len(m.params), len(m.indices),
+                                   tuple(c for c, _ in m.ctors),
+                                   m.sort.is_zero(), False)
+            env.add(header)
+            added.append(header)
+            headers.append(header)
+
+        # -- 2. the telescopes, against the whole block -----------------------
+        for m in members:
+            acc: List[Tuple[str, Expr]] = []
+            for pname, pty in m.params:
+                checker.ensure_type(pty, _ctx_of(acc))
+                acc = acc + [(pname, pty)]
+            for iname, ity in m.indices:
+                checker.ensure_type(ity, _ctx_of(acc))
+                acc = acc + [(iname, ity)]
+
+        # -- 2b. one shared parameter telescope -------------------------------
+        first_params = members[0].params
+        for m in members[1:]:
+            if len(m.params) != len(first_params):
+                raise KernelError(
+                    "mutual inductive %s has %d parameter(s) but %s has %d: a "
+                    "mutual block shares one parameter telescope"
+                    % (m.name, len(m.params), members[0].name,
+                       len(first_params)), kind="declaration")
+            for k in range(len(first_params)):
+                if not checker.is_def_eq(m.params[k][1],
+                                         first_params[k][1]):
+                    raise KernelError(
+                        "mutual inductive %s parameter %d does not match %s's"
+                        % (m.name, k, members[0].name),
+                        kind="type", expr=m.params[k][1],
+                        expected=first_params[k][1])
+
+        # -- 3. constructors, constructors and recursors per member ----------
+        for mi, m in enumerate(members):
+            _finish_inductive(env, checker, m.name, tuple(m.levels),
+                              tuple(level_param(lv) for lv in m.levels),
+                              m.params, m.indices, m.ctors, m.sort,
+                              m.sort.is_zero(), len(m.params),
+                              len(m.indices), [], headers[mi].type,
+                              headers[mi], added)
+
+        # -- 4. strict positivity across the block ----------------------------
+        # _finish_inductive checked each member against itself; a field may
+        # name another member, and a negative occurrence of *any* member is
+        # just as unsound as a negative occurrence of the owner.
+        for m in members:
+            for cname, ctor_ty in m.ctors:
+                ty = ctor_ty
+                for _ in range(len(m.params)):
+                    if not isinstance(ty, Pi):
+                        break
+                    ty = ty.codomain
+                field_pos = 0
+                while isinstance(ty, Pi):
+                    fty = ty.domain
+                    for other in members:
+                        if _occurs_const(fty, other.name) and not _pos_check(
+                                fty, other.name, len(other.params),
+                                field_pos, 0):
+                            raise PositiveOccurrenceError(
+                                "constructor %s: recursive occurrence of %s "
+                                "in field %d is not strictly positive"
+                                % (cname, other.name, field_pos),
+                                kind="positivity", expr=fty)
+                    field_pos += 1
+                    ty = ty.codomain
+    except BaseException:
+        # fail closed: a block is all or nothing
+        for decl in reversed(added):
+            if env.has(decl.name):
+                env.remove(decl.name)
+        raise
+    return headers
 
 
 def declare_empty(env: Environment, name: str = "Empty",

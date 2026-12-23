@@ -16,6 +16,7 @@ from pylean.kernel import (
     DefDecl,
     Environment,
     InductiveDecl,
+    KernelError,
     Pi,
     RecursorDecl,
     Sort,
@@ -95,9 +96,62 @@ def test_failed_add_does_not_bump_version():
     env = Environment()
     env.add(DefDecl("a", (), Nat, ZERO))
     v = env.version
-    with pytest.raises(ValueError):
-        env.add(DefDecl("a", (), Nat, ZERO))
+    with pytest.raises(KernelError):
+        env.add(TheoremDecl("a", (), Nat, ZERO))
     assert env.version == v
+
+
+# ---------------------------------------------------------------------------
+# importing a declaration: idempotent for the same one, a named clash otherwise
+# ---------------------------------------------------------------------------
+
+def test_importing_the_same_declaration_twice_is_idempotent():
+    """A second import of an identical declaration changes nothing."""
+    env = Environment()
+    first = env.add(DefDecl("a", (), Nat, ZERO))
+    v = env.version
+    # a fresh object with the same class, levels, type and value
+    second = env.add(DefDecl("a", (), Nat, ZERO))
+    assert second is first                  # the stored declaration comes back
+    assert env.get("a") is first            # lookup result unchanged
+    assert env.version == v                # no new version
+    assert env.decl_names() == ["a"]
+
+
+def test_importing_a_clashing_kind_raises_kernel_error():
+    """A different declaration under an existing name names both."""
+    env = Environment()
+    env.add(DefDecl("a", (), Nat, ZERO))
+    with pytest.raises(KernelError) as exc:
+        env.add(TheoremDecl("a", (), Pi("n", Nat, Nat), SUCC))
+    assert str(exc.value) == (
+        "name clash for declaration `a`: the environment already holds "
+        "def(a) of type Nat; the import declares theorem(a) of type "
+        "(n : Nat) -> Nat")
+    assert exc.value.render() == (
+        "KERNEL ERROR (scope): " + str(exc.value))
+
+
+def test_importing_a_different_value_raises_kernel_error():
+    """The same name, class, levels and type are not enough: the value is
+    part of the declaration."""
+    env = Environment()
+    env.add(DefDecl("a", (), Nat, ZERO))
+    with pytest.raises(KernelError) as exc:
+        env.add(DefDecl("a", (), Nat, SUCC))
+    assert str(exc.value) == (
+        "name clash for declaration `a`: the environment already holds "
+        "def(a) of type Nat; the import declares def(a) of type Nat "
+        "(same type, different value)")
+
+
+def test_importing_the_same_axiom_twice_is_idempotent():
+    """An axiom has no value; its comment is metadata, not identity."""
+    env = Environment()
+    first = env.add(AxiomDecl("ax", (), Nat, comment="one"))
+    second = env.add(AxiomDecl("ax", (), Nat, comment="two"))
+    assert second is first
+    assert env.version == 1
 
 
 # ---------------------------------------------------------------------------

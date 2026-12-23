@@ -136,6 +136,25 @@ class InductiveDecl(Declaration):
         self.large_elim = large_elim            # may eliminate into Type
 
 
+def _same_declaration(a: Declaration, b: Declaration) -> bool:
+    """Whether admitting ``b`` beside ``a`` would change nothing.
+
+    Two declarations are the same when they are the same object, or when they
+    have the same class, universe parameters, type and (for definitions and
+    theorems) value.  Metadata such as an axiom's comment or a constructor's
+    position is derived from the declaration itself, so it is not compared.
+    """
+    if a is b:
+        return True
+    if type(a) is not type(b):
+        return False
+    if a.levels != b.levels:
+        return False
+    if a.type != b.type:
+        return False
+    return getattr(a, "value", None) == getattr(b, "value", None)
+
+
 class Environment:
     """An append-only map from names to declarations."""
 
@@ -186,8 +205,31 @@ class Environment:
 
     # -- updates -----------------------------------------------------------------
     def add(self, decl: Declaration) -> Declaration:
-        if decl.name in self._decls:
-            raise ValueError("duplicate declaration: " + decl.name)
+        """Admit ``decl``.
+
+        Importing the same declaration twice is idempotent: a declaration
+        identical to the one already stored (same class, universe parameters,
+        type and value) is a no-op that returns the stored one and does not
+        bump the version.  A *different* declaration under an existing name is
+        a name clash and raises a :class:`KernelError` naming both.
+        """
+        existing = self._decls.get(decl.name)
+        if existing is not None:
+            if _same_declaration(existing, decl):
+                return existing
+            # environment is imported by typecheck, so the error class is
+            # imported where it is raised rather than at module load.
+            from pylean.kernel.typecheck import KernelError
+            detail = ""
+            if (type(existing) is type(decl) and existing.levels == decl.levels
+                    and existing.type == decl.type):
+                detail = " (same type, different value)"
+            raise KernelError(
+                "name clash for declaration `%s`: the environment already "
+                "holds %r of type %s; the import declares %r of type %s%s"
+                % (decl.name, existing, existing.type.to_string(),
+                   decl, decl.type.to_string(), detail),
+                kind="scope")
         self._decls[decl.name] = decl
         self._version += 1
         return decl

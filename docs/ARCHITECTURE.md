@@ -68,6 +68,15 @@ checker (`KernelError`, kind `meta`), so nothing unproven can slip through.
 | `kernel/recursion.py` | Rejects direct self-reference in definitions; recursion must go through a recursor. |
 | `kernel/certificates.py` | Serialisable `ProofCertificate` plus independent re-validation. |
 
+The environment is append-only and imports are idempotent: admitting a
+declaration that is identical to the one already stored (same class, universe
+parameters, type and value) is a no-op that returns the stored declaration and
+does not bump the version, while a *different* declaration under an existing
+name raises `KernelError` (kind `scope`) naming both.  The module manager
+imports into it repeatedly - a diamond import loads a file once, but the same
+declaration can still arrive twice - so the rule is what keeps a re-import from
+either failing or silently replacing a name.
+
 `TypeChecker.check_proof` is the final gate, and the property it must have --
 it never accepts an ill-typed term -- is pinned by a deterministic fuzz test
 as well as by the hand-written cases: `tests/kernel/test_typecheck_fuzz.py`

@@ -604,9 +604,23 @@ def cmd_inspect_axioms(args) -> int:
 
 
 def cmd_search(args) -> int:
+    """Search the declaration names for a regular expression.
+
+    PATTERN is a Python regular expression matched anywhere in the name
+    (``re.search``), case-insensitively so a plain word keeps the behaviour
+    it had as a substring.  An invalid pattern is one clear error line
+    naming it and the parser's reason, and exit 1 - never a traceback.
+    """
+    import re
     from pylean.api import get_environment
+    try:
+        regex = re.compile(args.pattern, re.IGNORECASE)
+    except re.error as e:
+        print("ERROR: invalid search pattern %r: %s" % (args.pattern, e),
+              file=sys.stderr)
+        return 1
     env = get_environment()
-    matches = [n for n in env.decl_names() if args.pattern.lower() in n.lower()]
+    matches = [n for n in env.decl_names() if regex.search(n)]
     if getattr(args, "json", False):
         from pylean.interactive.pretty import pretty
         _emit_json([{"name": n,

@@ -8,20 +8,21 @@ What it demonstrates
   explicit invariant: ``verify_program`` raises a ValueError instead of
   assuming one -- no_invariant below shows the exact message.
 * From the invariant and variant, the weakest-precondition calculus
-  generates three obligations: invariant preservation, termination, and the
-  postcondition.
-* The built-in discharger proves linear identities and simple consequences of
-  the path condition, so the preservation obligation and the termination
-  obligation (``n - i`` strictly decreases when ``i`` grows) are VERIFIED.
-  The postcondition is still FAILED: the exit path only gives ``i >= n``, and
-  reconstructing ``i == n`` from it is not something the discharger does.
-  The report never claims more than was proved.
+  generates five obligations: invariant initialization, preservation,
+  termination, the loop exit, and the postcondition.
+* All five are VERIFIED.  The built-in discharger proves linear identities
+  and simple consequences of the path condition, and the exit obligation is
+  stated over the SSA names the last iteration produced: after it ``i`` is
+  the value the body left (``i!2 == i!1 + 1``) and the guard failed
+  (``not (i!2 < n)``), so ``i!2 == n`` follows from ``i!1 <= n``.  The
+  zero-iteration exit is ``i == 0`` with ``n == 0`` (the precondition is
+  ``n >= 0``).  The report still claims no more than was proved - the
+  obligations are listed with their formulas.
 
 Expected outcome
 ----------------
-A PARTIALLY VERIFIED report for count_up (preservation and termination
-VERIFIED, postcondition FAILED), and the ValueError text for no_invariant;
-exits 0.
+A VERIFIED report for count_up (all five obligations), and the ValueError
+text for no_invariant; exits 0.
 """
 
 from pylean.verification import contract, ensures, requires, verify_program
@@ -58,7 +59,7 @@ assert [o.kind for o in report.obligations] == [
     "loop invariant initialization (line 9)",
     "loop invariant preservation (line 9)", "termination variant (line 9)",
     "loop exit (line 9)", "postcondition"]
-assert not report.verified
+assert report.verified
 
 try:
     verify_program(no_invariant)

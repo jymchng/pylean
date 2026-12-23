@@ -374,14 +374,21 @@ def _smt_term(e: Sym) -> Optional[str]:
 
 
 def _is_trivially_valid(premise: Sym, conclusion: Sym) -> bool:
-    """Very small check: goals already present in the premise, equality
-    goals whose sides are syntactically equal after simplification, linear
-    inequalities that follow from the premise, or implications whose
-    conclusion is implied by a syntactically identical premise."""
+    """Very small check, one branch per named step (see LINEAR_STEPS): a goal
+    already present in the premise (goal-in-premise), an equality goal
+    (goal-eq), a linear inequality that follows from the premise (goal-le,
+    goal-lt), a conjunction (goal-and), an implication (goal-implies), or
+    ``True`` (goal-true)."""
     if _is_conjunct_of(premise, conclusion):
         return True
     if isinstance(conclusion, Eq):
-        return simplify(conclusion.left) == simplify(conclusion.right)
+        if simplify(conclusion.left) == simplify(conclusion.right):
+            return True
+        # an equality is two inequalities: a == b iff a <= b and b <= a
+        return (_prove_inequality(premise, conclusion.right - conclusion.left,
+                                 False)
+                and _prove_inequality(premise, conclusion.left - conclusion.right,
+                                     False))
     if isinstance(conclusion, Le):
         return _prove_inequality(premise,
                                  conclusion.right - conclusion.left, False)
@@ -400,6 +407,41 @@ def _is_trivially_valid(premise: Sym, conclusion: Sym) -> bool:
         return _is_trivially_valid(And(premise, conclusion.left),
                                    conclusion.right)
     return False
+
+
+# ---------------------------------------------------------------------------
+# The linear steps
+#
+# Every step the untrusted linear checker may take, named.  Each is sound on
+# its own: a step concludes only a formula implied by what it already has, so
+# a combination of them cannot prove a false goal.  docs/DESIGN.md lists the
+# same names with that justification and tests/verification/test_discharge.py
+# has a closing and a one-short case for each, so the three lists are one list:
+# a step added to the code without a name fails the doc-of-code test, and a
+# name without a case fails the coverage test.
+# ---------------------------------------------------------------------------
+LINEAR_STEPS = (
+    # -- facts read from the premise (_nonnegative) --
+    "fact-and",         # A and B       -> the facts of A and of B
+    "fact-le",          # a <= b        -> b - a >= 0
+    "fact-lt",          # a < b         -> b - a - 1 >= 0      (integers)
+    "fact-eq",          # a == b        -> b - a >= 0 and a - b >= 0
+    "fact-not-le",      # not (a <= b)  -> a - b - 1 >= 0
+    "fact-not-lt",      # not (a < b)   -> a - b >= 0
+    # -- combining them (_prove_inequality / _settles) --
+    "goal-constant",    # a closed goal is settled by its constant
+    "goal-one-fact",    # the goal is one fact plus slack
+    "goal-two-facts",   # the goal is two facts plus slack
+    "goal-three-facts", # the goal is three facts plus slack
+    # -- goal shapes (_is_trivially_valid) --
+    "goal-in-premise",  # the goal is the premise or one of its conjuncts
+    "goal-eq",          # a == b by syntactic equality or as two inequalities
+    "goal-le",          # a <= b as b - a >= 0
+    "goal-lt",          # a < b as b - a >= 1
+    "goal-and",         # prove the left, then the right assuming it
+    "goal-implies",     # assume the antecedent, prove the consequent
+    "goal-true",        # True is valid
+)
 
 
 # ---------------------------------------------------------------------------
@@ -459,10 +501,12 @@ def _affine(e: Sym):
 def _nonnegative(premise: Sym) -> list:
     """Expressions known to be >= 0 from ``premise``.
 
-    Every conjunct of the form ``a <= b``, ``a < b`` or ``a == b`` (which
-    gives both directions) contributes ``b - a``.  Anything else -- a
-    disjunction, a negation of an equality, a proposition -- contributes
-    nothing: this only reads facts, it never guesses one.
+    Every conjunct of the form ``a <= b`` (fact-le), ``a < b`` (fact-lt) or
+    ``a == b`` (fact-eq, both directions) contributes ``b - a``; a negated
+    comparison contributes the fact its negation means (fact-not-le,
+    fact-not-lt) and an ``and`` contributes both sides' (fact-and).  Anything
+    else -- a disjunction, a negation of an equality, a proposition --
+    contributes nothing: this only reads facts, it never guesses one.
     """
     if isinstance(premise, And):
         return _nonnegative(premise.left) + _nonnegative(premise.right)
@@ -473,14 +517,23 @@ def _nonnegative(premise: Sym) -> list:
         return [premise.right - premise.left - IntVal(1)]
     if isinstance(premise, Eq):
         return [premise.right - premise.left, premise.left - premise.right]
+    if isinstance(premise, Not):
+        # a negated comparison is a fact over the integers: not (a <= b) is
+        # a > b, and not (a < b) is a >= b.  A negated equality is not.
+        inner = premise.inner
+        if isinstance(inner, Le):
+            return [inner.left - inner.right - IntVal(1)]
+        if isinstance(inner, Lt):
+            return [inner.left - inner.right]
     return []
 
 
 def _prove_inequality(premise: Sym, goal: Sym, strict: bool) -> bool:
     """Prove ``goal >= 0`` (or ``goal > 0``) from the premise's linear facts.
 
-    The goal is linearised and checked as a nonnegative constant, as one
-    premise fact plus slack, or as a sum of up to three facts plus slack.
+    The goal is linearised and checked as a nonnegative constant
+    (goal-constant), as one premise fact plus slack (goal-one-fact), or as a
+    sum of two or three facts plus slack (goal-two-facts, goal-three-facts).
     Every fact is itself known to be nonnegative, so their sum is, and a
     combination that lands on the goal is a proof -- not a search that might
     assume what it wants.  Anything past that is left unproved.

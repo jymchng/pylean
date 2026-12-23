@@ -627,6 +627,9 @@ def verify_program(f: Callable,
     ensures = [translate_lambda(e, dict(scope,
                __result__=Var("__result__")), unsupported)
                for e in getattr(f, "__pylean_ensures__", [])]
+    invariants = [translate_lambda(i, dict(scope,
+                 __result__=Var("__result__")), unsupported)
+                 for i in getattr(f, "__pylean_invariant__", [])]
     stmts, _scopes = translate_body(f, scope)
     # A contract the translator has no rule for is an obligation, not an
     # abort: one `Fail` per construct, appended so wp meets it first and the
@@ -638,6 +641,15 @@ def verify_program(f: Callable,
     obligations: List[Obligation] = []
     pre = _conjoin(requires) if requires else BoolVal(True)
     post = _conjoin(ensures) if ensures else BoolVal(True)
+    if invariants:
+        # A function-level `@invariant` is an *exit* condition, not an entry
+        # one: it must hold wherever the function leaves. Folding it into the
+        # postcondition is what makes that true at every exit rather than
+        # only at the final value, because wp applies Q at every `return`
+        # (substituting `__result__`) and, through the loop's postcondition,
+        # at every `break` out of a loop. Checking it only against the
+        # function's last expression would miss an early return entirely.
+        post = And(_conjoin(invariants), post)
 
     body_wp, side = wp(stmts, post)
     for label, formula in side:

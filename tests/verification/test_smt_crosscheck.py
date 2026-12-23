@@ -44,6 +44,7 @@ from pylean.verification.semantics import (
     Not,
     Or,
     Sub,
+    Var,
     simplify,
 )
 
@@ -268,3 +269,134 @@ def test_boolean_goal_matches_the_semantics(index):
     assert _decide(script) is evaluated.value, (
         "the semantics evaluates %r to %r, but the SMT encoding says %r"
         % (goal, evaluated.value, _decide(script)))
+
+
+# ---------------------------------------------------------------------------
+# open goals: free Nat variables and path assumptions
+# ---------------------------------------------------------------------------
+#
+# The closed goals above compare *values*. An obligation the verifier really
+# produces is open - `Implies(premise, goal)` over free variables - and there a
+# wrong encoding shows up as a wrong satisfiability verdict instead. The shapes
+# below are built so the semantics itself can settle each one (its `simplify`
+# folds the goal to a boolean, or the two sides of an equality have the same
+# normal form, or the goal is one of the premise's conjuncts), and sympy decides
+# the encoded negation independently.
+
+OPEN_GOALS = 24
+OPEN_DEPTH = 2
+VARS = ["x", "y", "z"]
+
+
+def _gen_open_term(rng, depth, names):
+    """A term over ``names``; division and modulo keep a positive divisor."""
+    if depth <= 0:
+        if rng.random() < 0.5:
+            return Var(rng.choice(names))
+        return IntVal(rng.randint(0, 4))
+    kind = rng.choice(["leaf", "add", "sub", "mul", "div", "mod"])
+    if kind == "leaf":
+        return Var(rng.choice(names)) if rng.random() < 0.5 \
+            else IntVal(rng.randint(0, 4))
+    a = _gen_open_term(rng, depth - 1, names)
+    b = IntVal(rng.randint(1, 3)) if kind in ("div", "mod") \
+        else _gen_open_term(rng, depth - 1, names)
+    if kind == "add":
+        return Add(a, b)
+    if kind == "mul":
+        return Mul(a, b)
+    if kind == "sub":
+        return Sub(a, b)
+    if kind == "div":
+        return FloorDiv(a, b)
+    return Mod(a, b)
+
+
+def _nat_assumptions(names):
+    """``0 <= x and 0 <= y ...``: the variables are Nat, not just Int."""
+    acc = Le(IntVal(0), Var(names[0]))
+    for name in names[1:]:
+        acc = And(acc, Le(IntVal(0), Var(name)))
+    return acc
+
+
+def _gen_open_goal(rng):
+    """One open implication whose verdict the semantics can decide."""
+    names = VARS[:rng.randint(1, 3)]
+    x = Var(names[0])
+    t = _gen_open_term(rng, OPEN_DEPTH, names)
+    shape = rng.choice(["refl", "assumed", "constant", "counter"])
+    if shape == "refl":
+        # t + 0 has t's normal form, so the goal is true for every assignment
+        return Implies(_nat_assumptions(names), Eq(Add(t, IntVal(0)), t))
+    if shape == "assumed":
+        # the goal is one of the assumptions, so every model satisfies it -
+        # and this is the shape a broken variable sharing gets wrong: x in the
+        # premise and x in the goal would be two different SMT constants
+        fact = Eq(x, t)
+        # the goal is a fresh, structurally equal node: an encoder that keys
+        # on object identity instead of the variable's name gets it wrong
+        goal = Eq(Var(names[0]), t)
+        return Implies(And(_nat_assumptions(names), fact), goal)
+    if shape == "constant":
+        # x * 0 folds away, so both sides of the equality are one numeral
+        k = rng.randint(0, 3)
+        return Implies(_nat_assumptions(names),
+                       Eq(Add(IntVal(k), Mul(x, IntVal(0))), IntVal(k)))
+    # a goal that is constant false under a premise that is constant true
+    return Implies(And(_nat_assumptions(names), Eq(Add(t, IntVal(0)), t)),
+                   Eq(IntVal(1), IntVal(2)))
+
+
+def _conjuncts(e):
+    if isinstance(e, And):
+        return _conjuncts(e.left) + _conjuncts(e.right)
+    return [e]
+
+
+def _semantic_verdict(e):
+    """Decide an implication with the semantics, when it can.
+
+    True/False when the semantics' own evaluation settles the implication,
+    None when it does not: a premise that simplifies to False makes it
+    vacuously true, a goal that simplifies to a boolean is that value, an
+    equality whose sides share a normal form is true, and a goal that is a
+    conjunct of the premise (or the premise itself) is true.
+    """
+    if not isinstance(e, Implies):
+        return None
+    premise, goal = simplify(e.left), simplify(e.right)
+    if isinstance(premise, BoolVal) and premise.value is False:
+        return True
+    if isinstance(goal, BoolVal):
+        return goal.value
+    if isinstance(goal, Eq) and simplify(goal.left) == simplify(goal.right):
+        return True
+    if premise == goal:
+        return True
+    for part in _conjuncts(premise):
+        if part == goal:
+            return True
+    return None
+
+
+_open_rng = random.Random(SEED + 1)
+OPEN_GOAL_LIST = [_gen_open_goal(_open_rng) for _ in range(OPEN_GOALS)]
+
+
+@pytest.mark.parametrize("index", range(len(OPEN_GOAL_LIST)),
+                         ids=[str(i) for i in range(len(OPEN_GOAL_LIST))])
+def test_open_goal_validity_matches_the_semantics(index):
+    """`assumptions => goal` is valid exactly when the semantics says so."""
+    goal = OPEN_GOAL_LIST[index]
+    script = smt_of(Not(goal))
+    assert script is not None, "the shared fragment encoded %r as None" % (goal,)
+    valid = not _decide(script)     # the negation has no model
+
+    verdict = _semantic_verdict(goal)
+    assert verdict is not None, (
+        "the semantics cannot decide the generated goal %r; the generator is "
+        "meant to produce decidable ones" % (goal,))
+    assert valid is verdict, (
+        "the SMT encoding says %r for %r, but the semantics decides %r"
+        % (valid, goal, verdict))

@@ -268,14 +268,18 @@ answered and the reason the answer is not a proof. The default
 
 The SMT encoding (`discharge.smt_of`) and the symbolic semantics are two
 implementations of one meaning, so they are cross-checked against each other:
-`tests/verification/test_smt_crosscheck.py` generates seeded, closed goals
-over every operator both sides model, evaluates each with the semantics and
-decides the encoded SMT-LIB with sympy (the module is skipped when sympy is
-not installed). A term the semantics evaluates to `n` must be satisfiable
-when asserted equal to `n`, a false equality must be unsat, and each
-connective's encoding must be satisfiable exactly when the goal evaluates
-true. A disagreement is either an encoding bug or a documented gap in the
-test - never a silent skip.
+`tests/verification/test_smt_crosscheck.py` generates seeded goals over every
+operator both sides model, evaluates them with the semantics and decides the
+encoded SMT-LIB with sympy (the module is skipped when sympy is not
+installed). Closed goals compare values: a term the semantics evaluates to
+`n` must be satisfiable when asserted equal to `n`, a false equality must be
+unsat, and each connective's encoding must be satisfiable exactly when the
+goal evaluates true. Open goals are implications with 1-3 free Nat variables
+and path assumptions: `assumptions => goal` must be valid (its negation
+unsat) exactly when the semantics' own evaluation settles it - a goal that
+folds to a boolean, an equality with one normal form on both sides, or a goal
+that is one of the assumptions. A disagreement is either an encoding bug or a
+documented gap in the test - never a silent skip.
 
 ## Why Python?
 

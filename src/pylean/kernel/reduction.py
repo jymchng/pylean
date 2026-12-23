@@ -187,48 +187,87 @@ class Reducer:
             method_index = ctor_decl.index
         method = methods[method_index]
         rec_levels = head.levels
-        index_args = self._ctor_index_args(ctor_decl, ctor_args)
 
         result = method
         for field in fields:
             result = App(result, field)
-        for pos in ctor_decl.recursive_fields:
-            field = fields[pos]
-            rec_call_args = list(params) + list(motives) + list(methods) \
-                + list(index_args) + [field]
-            result = App(result, app_n(Const(rec.name, rec_levels),
-                                       rec_call_args))
-        # A field of another member of the mutual block: its induction
-        # hypothesis is the recursive result of that member's own recursor,
-        # applied to the same motives and methods.
-        for pos, member in ctor_decl.mutual_fields:
-            field = fields[pos]
-            rec_call_args = list(params) + list(motives) + list(methods) \
-                + [field]
-            result = App(result, app_n(Const(member + ".rec", rec_levels),
-                                       rec_call_args))
+        if ctor_decl.mutual_index >= 0:
+            # In a mutual block every member-typed field got exactly one
+            # induction hypothesis, in field order (the block's method
+            # layout), including fields of the constructor's own member.
+            for pos, member in ctor_decl.mutual_fields:
+                result = App(result, self._recursive_call(
+                    Const(member + ".rec", rec_levels), ctor_decl, pos,
+                    ctor_args, params, motives, methods))
+        else:
+            for pos in ctor_decl.recursive_fields:
+                result = App(result, self._recursive_call(
+                    Const(rec.name, rec_levels), ctor_decl, pos,
+                    ctor_args, params, motives, methods))
         self._tick(target)
         return result
 
-    def _ctor_index_args(self, ctor: ConstructorDecl,
-                         ctor_args: List[Expr]) -> List[Expr]:
-        """Index arguments of the constructor's result type, instantiated at
-        the parameters and fields of this application."""
-        ty = ctor.type
-        telescope_count = 0
-        while isinstance(ty, Pi):
-            telescope_count += 1
-            ty = ty.codomain
-        spine_head, spine_args = unfold_app(ty)
+    def _recursive_call(self, rec_const: Const, ctor: ConstructorDecl,
+                        pos: int, ctor_args: List[Expr],
+                        params: List[Expr], motives: List[Expr],
+                        methods: List[Expr]) -> Expr:
+        """The induction hypothesis for the field at ``pos``: the member's
+        recursor applied to the field's own index arguments (not the
+        constructor's result indices), and to the field itself.
+
+        A field whose type is a function returning the member gets a
+        function-valued IH, so the call is wrapped in the field's Pi
+        telescope.
+        """
+        from pylean.kernel.substitution import lift as _lift
+
         num_params = self.env.get(ctor.induct).num_params
-        index_args = spine_args[num_params:]
-        if not index_args:
-            return []
-        if len(ctor_args) != telescope_count:
+        if len(ctor_args) <= num_params + pos:
             raise ReductionError(
                 "cannot compute index arguments for under-applied constructor "
                 + ctor.name, None)
-        return [instantiate_many(a, list(ctor_args)) for a in index_args]
+        field = ctor_args[num_params + pos]
+        domain = self._field_type(ctor, pos, ctor_args)
+        tele: List[Tuple[str, Expr]] = []
+        t = domain
+        while isinstance(t, Pi):
+            tele.append((t.name, t.domain))
+            t = t.codomain
+        _head, fargs = unfold_app(t)
+        idx_args = list(fargs[num_params:])
+        nt = len(tele)
+        if nt == 0:
+            return app_n(rec_const, list(params) + list(motives)
+                         + list(methods) + idx_args + [field])
+        outer = [_lift(a, nt) for a in
+                 list(params) + list(motives) + list(methods)]
+        field_applied = app_n(_lift(field, nt),
+                              [Var(nt - 1 - q) for q in range(nt)])
+        call = app_n(rec_const, outer + idx_args + [field_applied])
+        for nm, dom in reversed(tele):
+            call = Lam(nm, dom, call)
+        return call
+
+    def _field_type(self, ctor: ConstructorDecl, pos: int,
+                    ctor_args: List[Expr]) -> Expr:
+        """The type of the constructor's ``pos``-th field, instantiated at
+        the actual parameters and preceding fields."""
+        num_params = self.env.get(ctor.induct).num_params
+        ty = ctor.type
+        for _ in range(num_params + pos):
+            if not isinstance(ty, Pi):
+                raise ReductionError(
+                    "constructor %s is under-applied at field %d"
+                    % (ctor.name, pos), None)
+            ty = ty.codomain
+        if not isinstance(ty, Pi):
+            raise ReductionError(
+                "constructor %s has no field %d" % (ctor.name, pos), None)
+        # the field domain lives under the outer binders; instantiate_many
+        # counts Var(0) from the innermost, so the actual arguments go in
+        # reverse telescope order
+        return instantiate_many(ty.domain,
+                                list(reversed(ctor_args[:num_params + pos])))
 
     # -- full normalisation -------------------------------------------------------
     def nf(self, e: Expr) -> Expr:

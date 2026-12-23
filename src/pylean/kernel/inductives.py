@@ -206,9 +206,13 @@ def _finish_inductive(env, checker, name, levels, self_levels,
         added.append(ctor_decl)
 
     # -- 6. build and install the recursor --------------------------------------------
-    if any(_nested_list_element(fty, name) is not None
-           for fs in ctor_fields for _fn, fty in fs):
-        _require_standard_list(env)
+    container_names = []
+    for fs in ctor_fields:
+        for _fn, fty in fs:
+            if _nested_element(fty, name) is not None:
+                container_names.append(unfold_app(fty)[0].name)
+    for container in dict.fromkeys(container_names):
+        _require_standard_container(env, container)
     rec_name = name + ".rec"
     rec_type, rec_levels = _build_recursor_type(
         name, levels, params, indices, num_params, num_indices,
@@ -385,7 +389,7 @@ def declare_mutual_inductives(env: Environment,
                                 "in field %d is not strictly positive"
                                 % (cname, other.name, field_pos),
                                 kind="positivity", expr=fty)
-                        if _nested_list_element(fty, other.name) is not None:
+                        if _nested_element(fty, other.name) is not None:
                             # the block's eliminator gives an IH only for a
                             # direct member occurrence; a nested one would be
                             # silently left without one
@@ -526,18 +530,24 @@ def _validate_constructor(checker: TypeChecker,
         if _occurs_const(fty, ind_name):
             if not _pos_check(fty, ind_name, num_params, pos, 0):
                 container = _nested_container(fty, ind_name)
-                if container and container != "List":
+                if container and container not in _NESTED_CONTAINERS:
+                    hint = ""
+                    decl = checker.env.find(container)
+                    if isinstance(decl, InductiveDecl) and decl.num_indices:
+                        hint = (" (an indexed container's index is not "
+                                "remapped through the fold)")
                     raise PositiveOccurrenceError(
                         "constructor %s: nested recursive occurrence of %s "
-                        "inside %s is not supported; only List nests"
-                        % (ctor_name, ind_name, container),
+                        "inside %s is not supported; only %s nest%s"
+                        % (ctor_name, ind_name, container,
+                           " and ".join(_NESTED_CONTAINERS), hint),
                         kind="positivity", expr=fty)
                 raise PositiveOccurrenceError(
                     "constructor %s: recursive occurrence of %s in field "
                     "'%s' is not strictly positive"
                     % (ctor_name, ind_name, fname),
                     kind="positivity", expr=fty)
-            if _nested_list_element(fty, ind_name) is not None \
+            if _nested_element(fty, ind_name) is not None \
                     and num_indices > 0:
                 raise PositiveOccurrenceError(
                     "constructor %s: nested recursive occurrence of an "
@@ -560,16 +570,48 @@ def _occurs_const(e: Expr, name: str) -> bool:
     return False
 
 
-def _nested_list_element(fty: Expr, ind_name: str) -> Optional[Expr]:
-    """If ``fty`` is ``List X`` with ``X`` a *direct* occurrence of
-    ``ind_name``, return X.
+class _NestedContainer:
+    """One container the kernel can map an induction hypothesis through.
 
-    ``List`` is the one container the kernel builds an induction hypothesis
-    through (see ``_build_method_type``); any other nesting stays refused, and
-    so does a deeper one (``List (List T)``), which the fold could not type.
+    ``num_params`` is the container's parameter count, ``ctors`` its
+    constructor names (the standard shape the fold is built against) and
+    ``fold`` the ``Reducer`` method that builds the fold value at iota.
+    """
+
+    __slots__ = ("name", "num_params", "ctors", "fold")
+
+    def __init__(self, name: str, num_params: int, ctors: Tuple[str, ...],
+                 fold: str) -> None:
+        self.name = name
+        self.num_params = num_params
+        self.ctors = ctors
+        self.fold = fold
+
+
+# The single table: adding a container is one entry here (and its fold method
+# in `kernel/reduction.py`).  Only containers with a single parameter and no
+# indices are listed; the element must be that parameter.
+_NESTED_CONTAINERS = {
+    "List": _NestedContainer("List", 1, ("List.nil", "List.cons"),
+                             "_fold_list"),
+    "Option": _NestedContainer("Option", 1, ("Option.none", "Option.some"),
+                               "_fold_option"),
+}
+
+
+def _nested_element(fty: Expr, ind_name: str) -> Optional[Expr]:
+    """If ``fty`` is ``K X`` for a supported container ``K`` and ``X`` is a
+    *direct* occurrence of ``ind_name``, return X.
+
+    A supported container is one in `_NESTED_CONTAINERS`; any other nesting
+    stays refused, and so does a deeper one (``List (List T)``), which the
+    fold could not type.
     """
     head, args = unfold_app(fty)
-    if not (isinstance(head, Const) and head.name == "List" and len(args) == 1):
+    if not isinstance(head, Const):
+        return None
+    entry = _NESTED_CONTAINERS.get(head.name)
+    if entry is None or len(args) != entry.num_params:
         return None
     elem_head, _elem_args = unfold_app(args[0])
     if isinstance(elem_head, Const) and elem_head.name == ind_name:
@@ -578,7 +620,7 @@ def _nested_list_element(fty: Expr, ind_name: str) -> Optional[Expr]:
 
 
 def _nested_container(fty: Expr, ind_name: str) -> str:
-    """The name of a non-List inductive ``fty`` nests ``ind_name`` inside."""
+    """The name of a non-supported inductive ``fty`` nests ``ind_name`` in."""
     if isinstance(fty, App):
         head, args = unfold_app(fty)
         if (isinstance(head, Const) and head.name != ind_name
@@ -591,15 +633,18 @@ def _nested_container(fty: Expr, ind_name: str) -> str:
     return ""
 
 
-def _require_standard_list(env: Environment) -> None:
-    """The nested IH is built with ``List.rec``, so the container must be the
-    stdlib ``List`` (one parameter, ``List.nil`` and ``List.cons``)."""
-    decl = env.find("List")
-    if (not isinstance(decl, InductiveDecl) or decl.num_params != 1
-            or decl.ctors != ("List.nil", "List.cons")):
+def _require_standard_container(env: Environment, container: str) -> None:
+    """The fold is built with the container's own recursor, so the container
+    must have the standard shape recorded in the table."""
+    entry = _NESTED_CONTAINERS[container]
+    decl = env.find(container)
+    if (not isinstance(decl, InductiveDecl)
+            or decl.num_params != entry.num_params
+            or decl.ctors != entry.ctors):
         raise KernelError(
-            "a nested List field needs the standard List (one parameter, "
-            "List.nil and List.cons)", kind="declaration")
+            "a nested %s field needs the standard %s (%d parameter(s), %s)"
+            % (container, container, entry.num_params,
+               " and ".join(entry.ctors)), kind="declaration")
 
 
 def _pos_check(ty: Expr, ind_name: str, num_params: int,
@@ -640,7 +685,7 @@ def _pos_check(ty: Expr, ind_name: str, num_params: int,
     # generator can map the induction hypothesis through List.rec; the
     # element is checked as a field type in its own right (so a negative
     # occurrence inside the list is still rejected).
-    elem = _nested_list_element(ty, ind_name)
+    elem = _nested_element(ty, ind_name)
     if elem is not None:
         return _pos_check(elem, ind_name, num_params, field_pos, depth)
     # any other occurrence is nested: reject
@@ -1125,7 +1170,7 @@ def _build_method_type(telescope: _Telescope,
 
         # A nested occurrence in a List container: the IH is the fold that
         # gives the motive for every element (built with List.rec at iota).
-        elem = _nested_list_element(fty, ind_name)
+        elem = _nested_element(fty, ind_name)
         if elem is not None:
             # map into the IH scope: parameters past the motives/methods,
             # earlier fields past the later fields and the earlier IHs

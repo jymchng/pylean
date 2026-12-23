@@ -75,6 +75,36 @@ rather than a review.
 | `kernel/recursion.py` | Rejects direct self-reference in definitions; recursion must go through a recursor. |
 | `kernel/certificates.py` | Serialisable `ProofCertificate` plus independent re-validation. |
 
+### Recursion is structural only
+
+The kernel's only recursion principle is the **recursor generated for an
+inductive type**: a definition may recurse on the immediate subterms of a
+constructor, and `kernel/recursion.py` rejects any definition that refers
+to itself. There is no general fixpoint and no well-founded recursor as a
+kernel primitive.
+
+Non-structural recursion is therefore *derived*, never axiomatised. The
+standard library builds `Nat.strong_rec` (`src/pylean/stdlib/primes.py`)
+from `Nat.rec` and a decision-carrying sum `Sumbool A B`:
+
+```text
+Nat.strong_rec :
+  (motive : Nat -> Sort u) ->
+  (step : (n : Nat) -> ((m : Nat) -> m < n -> motive m) -> motive n) ->
+  (n : Nat) -> motive n
+```
+
+The auxiliary `Nat.strong_rec_aux n m (h : m <= n)` recurses on `n` with
+`Nat.rec`: at `succ k` it decides whether `m = succ k` (then it applies
+`step` to the hypothesis restricted to `j < succ k`) or `m <= k` (then it
+uses the recursive call at `k`). Termination is by construction: the
+recursive call is on the structural predecessor `k`, and the step
+function only ever receives a hypothesis for strictly smaller arguments,
+so no general fixpoint is introduced. Because the decision `Sumbool` is
+data (and `le_sum`/`eq_sum` are definitions), the recursor computes on
+concrete numerals; `tests/kernel/test_strong_rec.py` checks the
+computation rule by definitional equality.
+
 `Environment` is the symbol table every check goes through, so its lookup
 cost is the kernel's baseline cost.  Declarations are stored in a dict, so
 `find`, `has` and `get` are one hash each; the two queries that used to be

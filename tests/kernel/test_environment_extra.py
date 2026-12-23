@@ -154,6 +154,67 @@ def test_importing_the_same_axiom_twice_is_idempotent():
     assert env.version == 1
 
 
+def test_lookup_sees_an_added_declaration():
+    """The indexes the queries read stay correct after an add."""
+    env = Environment()
+    assert env.find("a") is None
+    assert not env.has("a")
+    assert env.decl_names() == []
+    assert env.of_kind(DeclarationKind.DEF) == []
+    d = env.add(DefDecl("a", (), Nat, ZERO))
+    assert env.find("a") is d
+    assert env.has("a")
+    assert env.get("a") is d
+    assert env.decl_names() == ["a"]
+    assert env.of_kind(DeclarationKind.DEF) == [d]
+    assert env.of_kind(DeclarationKind.THEOREM) == []
+
+
+def test_lookup_is_unchanged_by_an_idempotent_import():
+    """The idempotent add leaves every query exactly as it was."""
+    env = Environment()
+    d = env.add(DefDecl("a", (), Nat, ZERO))
+    env.add(DefDecl("b", (), Nat, ZERO))
+    names = env.decl_names()
+    by_kind = env.of_kind(DeclarationKind.DEF)
+    v = env.version
+    assert env.add(DefDecl("a", (), Nat, ZERO)) is d
+    assert env.version == v
+    assert env.find("a") is d
+    assert env.decl_names() == names
+    assert env.of_kind(DeclarationKind.DEF) == by_kind
+
+
+def test_lookup_after_remove():
+    """A removed declaration disappears from every query."""
+    env = Environment()
+    a = env.add(DefDecl("a", (), Nat, ZERO))
+    b = env.add(DefDecl("b", (), Nat, ZERO))
+    assert env.decl_names() == ["a", "b"]
+    env.remove("a")
+    assert env.find("a") is None
+    assert not env.has("a")
+    assert env.decl_names() == ["b"]
+    assert env.of_kind(DeclarationKind.DEF) == [b]
+    # re-adding the name goes to the end, like the dict it is stored in
+    env.add(a)
+    assert env.decl_names() == ["a", "b"]
+    assert env.of_kind(DeclarationKind.DEF) == [b, a]
+
+
+def test_a_copy_has_its_own_indexes():
+    """Mutating a copy leaves the original's queries alone."""
+    env = Environment()
+    env.add(DefDecl("a", (), Nat, ZERO))
+    clone = env.copy()
+    clone.add(DefDecl("b", (), Nat, ZERO))
+    clone.remove("a")
+    assert env.decl_names() == ["a"]
+    assert clone.decl_names() == ["b"]
+    assert [x.name for x in env.of_kind(DeclarationKind.DEF)] == ["a"]
+    assert [x.name for x in clone.of_kind(DeclarationKind.DEF)] == ["b"]
+
+
 # ---------------------------------------------------------------------------
 # queries
 # ---------------------------------------------------------------------------

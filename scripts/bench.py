@@ -56,6 +56,7 @@ from pylean.kernel import (  # noqa: E402
     App,
     Const,
     DeclarationKind,
+    DefDecl,
     Environment,
     TheoremDecl,
     TypeChecker,
@@ -108,6 +109,54 @@ class Benchmark:
         self.name = name
         self.detail = detail
         self.sample = sample
+
+
+def synthetic_env(n: int) -> Environment:
+    """An environment with ``n`` synthetic definitions.
+
+    The environment is the symbol table every check goes through, so its
+    lookup cost is the kernel's baseline cost; ``n`` is the scale a large
+    standard library or a batch of loaded modules reaches.
+    """
+    env = Environment()
+    for i in range(n):
+        env.add(DefDecl("bench.d%d" % i, (), Const("Nat"),
+                        Const("Nat.zero")))
+    return env
+
+
+def make_env_benchmarks(n: int) -> List[Benchmark]:
+    """Lookup, contains, decl_names and of_kind over ``n`` declarations."""
+    env = synthetic_env(n)
+    names = env.decl_names()
+    present = names[len(names) // 2]
+
+    def find_all() -> None:
+        for name in names:
+            env.find(name)
+
+    def has_all() -> None:
+        for name in names:
+            env.has(name)
+
+    def get_all() -> None:
+        for name in names:
+            env.get(name)
+
+    def decl_names() -> None:
+        env.decl_names()
+
+    def of_kind() -> None:
+        env.of_kind(DeclarationKind.DEF)
+
+    return [
+        Benchmark("env-find", f"{n} declarations, find each", find_all),
+        Benchmark("env-has", f"{n} declarations, has each", has_all),
+        Benchmark("env-get", f"{n} declarations, get each", get_all),
+        Benchmark("env-decl-names", f"{n} declarations, decl_names()",
+                  decl_names),
+        Benchmark("env-of-kind", f"{n} declarations, of_kind(DEF)", of_kind),
+    ]
 
 
 def make_benchmarks(env: Environment, size: int) -> List[Benchmark]:
@@ -186,6 +235,9 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
                         help="timed samples per benchmark (default: 5)")
     parser.add_argument("--warmup", type=int, default=1,
                         help="untimed samples before timing (default: 1)")
+    parser.add_argument("--env-size", type=int, default=10000,
+                        help="declarations in the environment benchmarks "
+                             "(default: 10000)")
     parser.add_argument("--size", type=int, default=80,
                         help="eq_trans chain length for the generated proof "
                              "(default: 80)")
@@ -211,6 +263,8 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
         parser.error("--warmup must be non-negative")
     if args.size < 0:
         parser.error("--size must be non-negative")
+    if args.env_size < 1:
+        parser.error("--env-size must be at least 1")
     if args.target_ms <= 0:
         parser.error("--target-ms must be positive")
     if args.inner is not None and args.inner < 1:
@@ -222,7 +276,7 @@ def _ceiling_for(args: argparse.Namespace, name: str) -> Optional[float]:
     override = {
         "stdlib-check": args.stdlib_ceiling_ms,
         "generated-check": args.generated_ceiling_ms,
-    }[name]
+    }.get(name)
     return override if override is not None else args.ceiling_ms
 
 
@@ -235,7 +289,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
     env = build_stdlib()
     results = []
-    for bench in make_benchmarks(env, args.size):
+    benches = make_benchmarks(env, args.size) + make_env_benchmarks(args.env_size)
+    for bench in benches:
         stats = run(bench, args.repeats, args.warmup, args.target_ms,
                     args.inner)
         ceiling = _ceiling_for(args, bench.name)

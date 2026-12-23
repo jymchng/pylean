@@ -161,6 +161,14 @@ class Environment:
     def __init__(self) -> None:
         self._decls: Dict[str, Declaration] = {}
         self._version = 0
+        # Indexes over _decls, kept in step with it: the declarations of each
+        # kind (of_kind) and the sorted names (decl_names).  Both are derived,
+        # so every mutation goes through add/remove and both are invalidated
+        # here - a lookup is a dict hit, and the two scans that were not
+        # (decl_names sorts, of_kind filters) read an index instead.
+        self._by_kind: Dict[DeclarationKind, List[Declaration]] = {}
+        self._names: List[str] = []
+        self._names_version = -1          # forces the first decl_names() sort
         # attributes (untrusted metadata, but recorded here for lookup)
         self._simp_lemmas: List[str] = []
         self._modules: Dict[str, List[str]] = {}   # module -> decl names
@@ -183,10 +191,20 @@ class Environment:
         return d
 
     def decl_names(self) -> List[str]:
-        return sorted(self._decls.keys())
+        """Every declared name, sorted (a copy: callers may keep or edit it).
+
+        The sorted list is cached and rebuilt only when the environment
+        changed, so a caller that asks per file (the CLI does, twice per
+        check) pays the sort once per mutation instead of once per call.
+        """
+        if self._names_version != self._version:
+            self._names = sorted(self._decls.keys())
+            self._names_version = self._version
+        return list(self._names)
 
     def of_kind(self, kind: DeclarationKind) -> List[Declaration]:
-        return [d for d in self._decls.values() if d.kind == kind]
+        """The declarations of one kind, in declaration order (a copy)."""
+        return list(self._by_kind.get(kind, ()))
 
     def simp_lemmas(self) -> List[str]:
         return list(self._simp_lemmas)
@@ -231,6 +249,7 @@ class Environment:
                    decl, decl.type.to_string(), detail),
                 kind="scope")
         self._decls[decl.name] = decl
+        self._by_kind.setdefault(decl.kind, []).append(decl)
         self._version += 1
         return decl
 
@@ -238,7 +257,14 @@ class Environment:
         """Remove a declaration.  Only used to roll back failed inductive
         declarations (the kernel fails closed and leaves no partial state)."""
         if name in self._decls:
+            decl = self._decls[name]
             del self._decls[name]
+            of_kind = self._by_kind.get(decl.kind)
+            if of_kind is not None:
+                for i, other in enumerate(of_kind):
+                    if other is decl:
+                        del of_kind[i]
+                        break
             self._version += 1
 
     def add_module(self, module_name: str, decl_names: List[str]) -> None:
@@ -301,6 +327,9 @@ class Environment:
     def copy(self) -> "Environment":
         clone = Environment()
         clone._decls = dict(self._decls)
+        clone._by_kind = {k: list(v) for k, v in self._by_kind.items()}
+        clone._names = list(self._names)
+        clone._names_version = self._names_version
         clone._simp_lemmas = list(self._simp_lemmas)
         clone._modules = {k: list(v) for k, v in self._modules.items()}
         clone._version = self._version

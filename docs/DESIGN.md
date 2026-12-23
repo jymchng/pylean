@@ -181,7 +181,11 @@ discipline:
   `mul_one`, `one_mul`, `mul_succ`, `add_succ`, `add_assoc`,
   `add_right_comm`, and the ordered `add_comm` / `mul_comm`. Each is a
   kernel-checked, axiom-free theorem of the standard library
-  (`stdlib/nat.py`).
+  (`stdlib/nat.py`). The list is put into a canonical priority order
+  (`ordered_lemmas`) before it is applied, so the same lemma set hands the
+  same normal form and the same closed/open verdict to the goal however it
+  was assembled; `tests/automation/test_simp_determinism.py` pins that by
+  simplifying each goal under the default order and a fixed-seed shuffle.
 - **`tauto`** (`automation/tauto.py`) is a depth-limited intuitionistic
   propositional search built from ordinary tactics (`MAX_DEPTH = 12`).
 - **`norm_num`** (`automation/arithmetic.py`) evaluates closed `Nat`

@@ -43,6 +43,28 @@ SIMPLE_SIMP_LEMMAS = [
 ]
 
 
+# The canonical priority of the default set, snapshotted when this module is
+# imported: the order in SIMPLE_SIMP_LEMMAS above is the intended one, and a
+# caller that supplies the same lemmas in another order must get the same
+# simplification. A lemma outside the default set sorts after every known one,
+# by name.
+_SIMP_PRIORITY = {name: i for i, (name, _ordered) in enumerate(SIMPLE_SIMP_LEMMAS)}
+
+
+def ordered_lemmas(lemmas):
+    """``lemmas`` in canonical priority order, independent of input order.
+
+    ``simp`` applies the first lemma that rewrites, so the iteration order is
+    part of the algorithm's meaning: two registrations of the same set must not
+    produce two normal forms. Sorting by the default set's priority (and then
+    by name) makes the order a property of the lemma set, not of how it was
+    assembled.
+    """
+    return sorted(lemmas,
+                  key=lambda l: (_SIMP_PRIORITY.get(l[0], len(_SIMP_PRIORITY)),
+                                 l[0]))
+
+
 def _term_order(e: Expr) -> str:
     """A simple syntactic total order used for ordered rewriting."""
     return e.to_string()
@@ -60,7 +82,7 @@ def simp_goal(state) -> bool:
     while state.goals and attempts < max_attempts:
         attempts += 1
         stepped = False
-        for lemma_name, ordered in SIMPLE_SIMP_LEMMAS:
+        for lemma_name, ordered in ordered_lemmas(SIMPLE_SIMP_LEMMAS):
             decl = state.env.find(lemma_name)
             if decl is None:
                 continue

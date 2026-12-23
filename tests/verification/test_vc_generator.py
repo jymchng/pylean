@@ -564,6 +564,20 @@ def contract_unsupported_then_failed_post(x: int) -> int:
     return x
 
 
+@contract
+@ensures(lambda x, result: result == x)
+def unreachable_tail_divides_by_zero(x: int) -> int:
+    return x
+    y = x // 0
+
+
+@contract
+@ensures(lambda x, result: result == x)
+def unreachable_tail_returns_other(x: int) -> int:
+    return x
+    return x + 1
+
+
 class TestLambdaTranslation:
     def test_lambda_body_expr_finds_the_lambda(self):
         body = vc._lambda_body_expr(increment.__pylean_requires__[0])
@@ -1575,3 +1589,28 @@ class TestUnsupportedContractConstructs:
         post = [o for o in report.obligations if o.kind == "postcondition"]
         assert len(post) == 1
         assert post[0].status == "FAILED"
+
+
+# ---------------------------------------------------------------------------
+# statements after a `return` are unreachable
+# ---------------------------------------------------------------------------
+
+class TestUnreachableTail:
+    """The code after a return cannot execute, so it cannot fail a proof.
+
+    Both tails below would be obligations if they were analysed - a division
+    by a literal zero, and a second return of a different value - so a report
+    that is VERIFIED is the measurement that they are not.
+    """
+
+    def test_an_unreachable_division_is_not_an_obligation(self):
+        report = verify_program(unreachable_tail_divides_by_zero)
+        assert report.verified is True
+        assert [(o.kind, o.status) for o in report.obligations] == \
+            [("postcondition", "VERIFIED")]
+
+    def test_an_unreachable_return_does_not_break_the_postcondition(self):
+        report = verify_program(unreachable_tail_returns_other)
+        assert report.verified is True
+        assert [(o.kind, o.status) for o in report.obligations] == \
+            [("postcondition", "VERIFIED")]

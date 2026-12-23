@@ -22,6 +22,14 @@ postcondition (the rest of the loop is skipped and the state at the
 break has to satisfy what follows the loop).  Both are folded into the
 loop-invariant preservation obligation, so a break path that cannot
 establish the postcondition is reported as FAILED, never accepted.
+
+Statements after a ``return`` in the same block are unreachable, so they
+are dropped before analysis: ``wp([return e, ...rest], Q)`` is
+``wp([return e], Q)``, and the safety walk stops at the return as well, so
+dead code cannot add a division or bounds obligation.  The drop is per
+sequence and only for a ``return`` written directly in it: a ``return``
+inside an ``if`` branch does not prove the code after the ``if`` dead (the
+other branch may fall through), so that code is still analysed.
 """
 
 from __future__ import annotations
@@ -164,9 +172,23 @@ def wp(stmts: List, Q: Sym) -> Tuple[Sym, List[Tuple[str, Sym]]]:
     return result, obligations
 
 
+def _live_prefix(stmts: List) -> List:
+    """The statements of one sequence that can execute.
+
+    A ``return`` leaves the function, so everything after it in the same block
+    is unreachable.  Only a return written directly in the sequence counts: one
+    inside an ``if`` branch does not prove the tail dead, because the other
+    branch may fall through.
+    """
+    for i, stmt in enumerate(stmts):
+        if isinstance(stmt, Return):
+            return stmts[:i + 1]
+    return stmts
+
+
 def _wp_seq(stmts: List, Q: Sym, obligations, loop=None) -> Sym:
     result = Q
-    for stmt in reversed(stmts):
+    for stmt in reversed(_live_prefix(stmts)):
         mark = len(obligations)
         result = _wp(stmt, result, obligations, loop)
         # An initialization obligation is stated in the state where its loop
@@ -415,6 +437,9 @@ def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
                 pass
             elif isinstance(s, Return):
                 _expr_safety(s.value, guard, obligations)
+                # Unreachable tail: nothing after a return in this sequence can
+                # execute, so it gets no obligation either.
+                return
 
     walk(stmts, BoolVal(True))
     return obligations

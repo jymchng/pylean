@@ -114,6 +114,21 @@ it reduced. `length (cons a xs)` reduces to `succ (length xs)` (the IH is the
 recursive result), and a motive built from the parameter (`motive b = Box Nat`)
 is covered as well.
 
+**Indexed** inductives are supported too, and `tests/kernel/test_indexed_inductive.py`
+states the answer rather than leaving it implicit: `Vec A n` (`nil : Vec A 0`,
+`cons : A -> Vec A n -> Vec A (succ n)`) is accepted, the generated recursor's
+motive depends on the index (`(motive : (n : Nat) -> (__t : Vec A n) -> Sort u)`
+with `case_nil` at `motive 0 nil` and `case_cons` at
+`motive (succ n) (cons n a v)`), and iota computes on both constructors -
+eliminating `nil` is definitionally equal to the `nil` case, and `cons` to the
+`cons` case applied to the recursive result on the tail. A motive that depends
+on the index is covered as well: with `motive n v := n = n` the recursor at
+`nil` has type `0 = 0` and at `cons` the type `succ n = succ n`, and each
+reduces to reflexivity at that index. The reason it works is that a
+constructor's index arguments are recorded during validation and the recursor
+abstracts over the indices after the parameter telescope, so the index is part
+of both the motive and the case types.
+
 `Environment.copy()` is an independent environment: the declaration map, the
 per-kind index, the cached sorted name list, the simp-lemma list, the module
 records and the version counter are all copied, so a declaration added to (or

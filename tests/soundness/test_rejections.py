@@ -128,8 +128,10 @@ def test_malformed_proof_terms_rejected(stdlib_env):
     # applying a non-function
     with pytest.raises(KernelError):
         tc.infer(App(Const("True"), Nat))
-    # ill-scoped variable
-    with pytest.raises(IndexError):
+    # ill-scoped variable: the kernel's own error naming the free variable,
+    # never a Python IndexError (tests/kernel/test_free_vars.py pins the rest)
+    with pytest.raises(KernelError, match=r"free variable Var\(5\) outside "
+                                         r"the local context \(0 entries\)"):
         tc.infer(Var(5))
 
 

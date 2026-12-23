@@ -67,6 +67,10 @@ def _add(x, y):
     return napp(nconst("Nat.add"), x, y)
 
 
+def _sub(x, y):
+    return napp(nconst("Nat.sub"), x, y)
+
+
 def _mul(x, y):
     return napp(nconst("Nat.mul"), x, y)
 
@@ -2344,6 +2348,305 @@ def _declare_euclid(env: Environment, b: TermBuilder) -> None:
                   to_de_brujin(val2, []))
 
 
+# -- subtraction and order lemmas needed for Euclid's lemma -------------------
+def _declare_sub_lemmas(env: Environment, b: TermBuilder) -> None:
+    def _pred(x):
+        return napp(nconst("Nat.pred"), x)
+
+    # sub_eq_of_add : forall a b c, a = b + c -> sub a b = c
+    ty = npi("a", Nat, npi("b", Nat, npi("c", Nat,
+         nimp(_eq(nvar("a"), _add(nvar("b"), nvar("c"))),
+              _eq(_sub(nvar("a"), nvar("b")), nvar("c"))))))
+    motive = nlam(
+        "b", Nat,
+        npi("a", Nat, npi("c", Nat,
+            nimp(_eq(nvar("a"), _add(nvar("b"), nvar("c"))),
+                 _eq(_sub(nvar("a"), nvar("b")), nvar("c"))))))
+    case_zero = nlam(
+        "a", Nat, nlam(
+            "c", Nat, nlam(
+                "h", _eq(nvar("a"), _add(Zero, nvar("c"))),
+                _trans(_sub(nvar("a"), Zero), nvar("a"), nvar("c"),
+                       napp(nconst("sub_zero"), nvar("a")), nvar("h")))))
+    h_prime = _trans(
+        nvar("a"), _succ(_add(nvar("bp"), nvar("c"))),
+        _add(nvar("bp"), _succ(nvar("c"))), nvar("h"),
+        _sym(_add(nvar("bp"), _succ(nvar("c"))),
+             _succ(_add(nvar("bp"), nvar("c"))),
+             napp(nconst("add_succ"), nvar("bp"), nvar("c"))))
+    ih_applied = napp(napp(napp(nvar("ih"), nvar("a")), _succ(nvar("c"))),
+                      h_prime)
+    case_succ = nlam(
+        "bp", Nat, nlam(
+            "ih", napp(motive, nvar("bp")), nlam(
+                "a", Nat, nlam(
+                    "c", Nat, nlam(
+                        "h", _eq(nvar("a"),
+                                 _add(_succ(nvar("bp")), nvar("c"))),
+                        _trans(
+                            _sub(nvar("a"), _succ(nvar("bp"))),
+                            _pred(_sub(nvar("a"), nvar("bp"))),
+                            nvar("c"),
+                            napp(nconst("sub_succ"), nvar("a"),
+                                 nvar("bp")),
+                            _trans(
+                                _pred(_sub(nvar("a"), nvar("bp"))),
+                                _pred(_succ(nvar("c"))), nvar("c"),
+                                _cong(nlam("x", Nat, _pred(nvar("x"))),
+                                      _sub(nvar("a"), nvar("bp")),
+                                      _succ(nvar("c")), ih_applied),
+                                napp(nconst("pred_succ"), nvar("c")))))))))
+    val = nlam(
+        "a", Nat, nlam(
+            "b", Nat, nlam(
+                "c", Nat, nlam(
+                    "h", _eq(nvar("a"), _add(nvar("b"), nvar("c"))),
+                    napp(napp(napp(
+                        _nat_rec(motive, case_zero, case_succ, nvar("b")),
+                        nvar("a")), nvar("c")), nvar("h"))))))
+    b.add_theorem("sub_eq_of_add", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+    # mul_le_mono : forall a b c, b <= c -> a * b <= a * c
+    ty = npi("a", Nat, npi("b", Nat, npi("c", Nat,
+         nimp(_le(nvar("b"), nvar("c")),
+              _le(_mul(nvar("a"), nvar("b")),
+                  _mul(nvar("a"), nvar("c")))))))
+    h_eq = _trans(
+        _mul(nvar("a"), nvar("c")),
+        _mul(nvar("a"), _add(nvar("b"), nvar("__w"))),
+        _add(_mul(nvar("a"), nvar("b")), _mul(nvar("a"), nvar("__w"))),
+        _cong(nlam("x", Nat, _mul(nvar("a"), nvar("x"))),
+              nvar("c"), _add(nvar("b"), nvar("__w")), nvar("__hw")),
+        napp(nconst("right_distrib"), nvar("a"), nvar("b"), nvar("__w")))
+    val = nlam(
+        "a", Nat, nlam(
+            "b", Nat, nlam(
+                "c", Nat, nlam(
+                    "h", _le(nvar("b"), nvar("c")),
+                    _exists_elim(
+                        nlam("k", Nat,
+                             _eq(nvar("c"), _add(nvar("b"), nvar("k")))),
+                        _le(_mul(nvar("a"), nvar("b")),
+                            _mul(nvar("a"), nvar("c"))),
+                        _subst(
+                            nlam("x", Nat,
+                                 _le(_mul(nvar("a"), nvar("b")), nvar("x"))),
+                            _add(_mul(nvar("a"), nvar("b")),
+                                 _mul(nvar("a"), nvar("__w"))),
+                            _mul(nvar("a"), nvar("c")),
+                            _sym(_mul(nvar("a"), nvar("c")),
+                                 _add(_mul(nvar("a"), nvar("b")),
+                                      _mul(nvar("a"), nvar("__w"))),
+                                 h_eq),
+                            napp(nconst("le_add_right"),
+                                 _mul(nvar("a"), nvar("b")),
+                                 _mul(nvar("a"), nvar("__w")))),
+                        napp(napp(nconst("exists_add_of_le"), nvar("b")),
+                             nvar("c"), nvar("h")))))))
+    b.add_theorem("mul_le_mono", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+    # add_le_cancel_left : forall a b c, a + b <= a + c -> b <= c
+    ty = npi("a", Nat, npi("b", Nat, npi("c", Nat,
+         nimp(_le(_add(nvar("a"), nvar("b")),
+                  _add(nvar("a"), nvar("c"))),
+              _le(nvar("b"), nvar("c"))))))
+    h_assoc = _trans(
+        _add(nvar("a"), nvar("c")), _add(_add(nvar("a"), nvar("b")),
+                                       nvar("__w")),
+        _add(nvar("a"), _add(nvar("b"), nvar("__w"))),
+        nvar("__hw"),
+        napp(nconst("add_assoc"), nvar("a"), nvar("b"), nvar("__w")))
+    h_c_eq = napp(napp(napp(napp(nconst("add_left_cancel"), nvar("a")),
+                           nvar("c")), _add(nvar("b"), nvar("__w"))),
+                  h_assoc)
+    val = nlam(
+        "a", Nat, nlam(
+            "b", Nat, nlam(
+                "c", Nat, nlam(
+                    "h", _le(_add(nvar("a"), nvar("b")),
+                             _add(nvar("a"), nvar("c"))),
+                    _exists_elim(
+                        nlam("k", Nat,
+                             _eq(_add(nvar("a"), nvar("c")),
+                                 _add(_add(nvar("a"), nvar("b")),
+                                      nvar("k")))),
+                        _le(nvar("b"), nvar("c")),
+                        napp(nconst("le_of_exists_add"), nvar("b"),
+                             nvar("c"),
+                             _exists_intro(
+                                 nlam("t", Nat,
+                                      _eq(nvar("c"), _add(nvar("b"),
+                                                          nvar("t")))),
+                                 nvar("__w"), h_c_eq)),
+                        napp(napp(nconst("exists_add_of_le"),
+                                  _add(nvar("a"), nvar("b"))),
+                             _add(nvar("a"), nvar("c")), nvar("h")))))))
+    b.add_theorem("add_le_cancel_left", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+    # mul_le_cancel_left : forall a b c,
+    #   Not (a = 0) -> a * b <= a * c -> b <= c
+    ty = npi("a", Nat, npi("b", Nat, npi("c", Nat,
+         nimp(_not(_eq(nvar("a"), Zero)),
+              nimp(_le(_mul(nvar("a"), nvar("b")),
+                       _mul(nvar("a"), nvar("c"))),
+                   _le(nvar("b"), nvar("c")))))))
+    h_ge_le = napp(
+        napp(napp(napp(nconst("le_trans"),
+                       _mul(nvar("a"), _succ(nvar("c")))),
+                  _mul(nvar("a"), nvar("b"))), _mul(nvar("a"), nvar("c"))),
+        napp(napp(napp(nconst("mul_le_mono"), nvar("a")),
+                  _succ(nvar("c"))), nvar("b"), nvar("hge")),
+        nvar("h"))
+    le_add = _subst(
+        nlam("x", Nat, _le(nvar("x"), _mul(nvar("a"), nvar("c")))),
+        _mul(nvar("a"), _succ(nvar("c"))),
+        _add(_mul(nvar("a"), nvar("c")), nvar("a")),
+        napp(nconst("mul_succ"), nvar("a"), nvar("c")),
+        h_ge_le)
+    le_two = _subst(
+        nlam("x", Nat, _le(_add(_mul(nvar("a"), nvar("c")), nvar("a")),
+                           nvar("x"))),
+        _mul(nvar("a"), nvar("c")),
+        _add(_mul(nvar("a"), nvar("c")), Zero),
+        _sym(_add(_mul(nvar("a"), nvar("c")), Zero),
+             _mul(nvar("a"), nvar("c")),
+             napp(nconst("add_zero"), _mul(nvar("a"), nvar("c")))),
+        le_add)
+    le_three = napp(napp(napp(napp(nconst("add_le_cancel_left"),
+                                  _mul(nvar("a"), nvar("c")))),
+                         nvar("a")), Zero, le_two)
+    a_zero = napp(nconst("le_zero"), nvar("a"), le_three)
+    branch_ge = nlam(
+        "hge", _le(_succ(nvar("c")), nvar("b")),
+        _false_elim(_le(nvar("b"), nvar("c")),
+                    napp(nvar("hane"), a_zero)))
+    val = nlam(
+        "a", Nat, nlam(
+            "b", Nat, nlam(
+                "c", Nat, nlam(
+                    "hane", _not(_eq(nvar("a"), Zero)), nlam(
+                        "h", _le(_mul(nvar("a"), nvar("b")),
+                                 _mul(nvar("a"), nvar("c"))),
+                        _or_elim(
+                            _le(nvar("b"), nvar("c")),
+                            _le(_succ(nvar("c")), nvar("b")),
+                            _le(nvar("b"), nvar("c")),
+                            nlam("hbc", _le(nvar("b"), nvar("c")),
+                                 nvar("hbc")),
+                            branch_ge,
+                            napp(napp(nconst("le_total"), nvar("b")),
+                                 nvar("c"))))))))
+    b.add_theorem("mul_le_cancel_left", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+    # dvd_sub : forall a x y, Not (a = 0) -> a | x -> a | y -> y <= x
+    #           -> a | sub x y
+    ty = npi("a", Nat, npi("x", Nat, npi("y", Nat,
+         nimp(_not(_eq(nvar("a"), Zero)),
+              nimp(_dvd(nvar("a"), nvar("x")),
+                   nimp(_dvd(nvar("a"), nvar("y")),
+                        nimp(_le(nvar("y"), nvar("x")),
+                             _dvd(nvar("a"), _sub(nvar("x"),
+                                                  nvar("y"))))))))))
+    pred_x = nlam("i", Nat, _eq(nvar("x"), _mul(nvar("a"), nvar("i"))))
+    pred_y = nlam("j", Nat, _eq(nvar("y"), _mul(nvar("a"), nvar("j"))))
+    h_exists = napp(napp(nconst("exists_add_of_le"), nvar("y")),
+                    nvar("x"), nvar("hd_le"))
+    hsub = napp(napp(napp(nconst("sub_eq_of_add"), nvar("x")), nvar("y")),
+                nvar("dd"), nvar("hdd"))
+    le1 = _subst(nlam("z", Nat, _le(nvar("z"), nvar("x"))),
+                 nvar("y"), _mul(nvar("a"), nvar("__w2")),
+                 nvar("__hw2"), nvar("hd_le"))
+    le2 = _subst(nlam("z", Nat,
+                      _le(_mul(nvar("a"), nvar("__w2")), nvar("z"))),
+                 nvar("x"), _mul(nvar("a"), nvar("__w")),
+                 nvar("__hw"), le1)
+    le_j_i = napp(napp(napp(nconst("mul_le_cancel_left"), nvar("a")),
+                      nvar("__w2")), nvar("__w"), nvar("hane"), le2)
+    h_i = napp(napp(nconst("exists_add_of_le"), nvar("__w2")),
+               nvar("__w"), le_j_i)
+    sum_eq = _trans(
+        _add(_mul(nvar("a"), nvar("__w2")), nvar("dd")),
+        _add(nvar("y"), nvar("dd")),
+        _add(_mul(nvar("a"), nvar("__w2")), _mul(nvar("a"), nvar("ee"))),
+        _cong(nlam("z", Nat, _add(nvar("z"), nvar("dd"))),
+              _mul(nvar("a"), nvar("__w2")), nvar("y"),
+              _sym(nvar("y"), _mul(nvar("a"), nvar("__w2")),
+                   nvar("__hw2"))),
+        _trans(
+            _add(nvar("y"), nvar("dd")),
+            nvar("x"),
+            _add(_mul(nvar("a"), nvar("__w2")),
+                 _mul(nvar("a"), nvar("ee"))),
+            _sym(nvar("x"), _add(nvar("y"), nvar("dd")), nvar("hdd")),
+            _trans(
+                nvar("x"), _mul(nvar("a"), nvar("__w")),
+                _add(_mul(nvar("a"), nvar("__w2")),
+                     _mul(nvar("a"), nvar("ee"))),
+                nvar("__hw"),
+                _trans(
+                    _mul(nvar("a"), nvar("__w")),
+                    _mul(nvar("a"),
+                         _add(nvar("__w2"), nvar("ee"))),
+                    _add(_mul(nvar("a"), nvar("__w2")),
+                         _mul(nvar("a"), nvar("ee"))),
+                    _cong(nlam("z", Nat, _mul(nvar("a"), nvar("z"))),
+                          nvar("__w"),
+                          _add(nvar("__w2"), nvar("ee")),
+                          nvar("hie")),
+                    napp(nconst("right_distrib"), nvar("a"),
+                         nvar("__w2"), nvar("ee"))))))
+    hd_eq = napp(napp(napp(napp(nconst("add_left_cancel"),
+                              _mul(nvar("a"), nvar("__w2")))),
+                     nvar("dd")), _mul(nvar("a"), nvar("ee")),
+                sum_eq)
+    dvd_e = napp(napp(napp(napp(nconst("dvd_mul_right"), nvar("a")),
+                           nvar("a")), nvar("ee")),
+                 napp(nconst("dvd_refl"), nvar("a")))
+    result = _subst(nlam("z", Nat, _dvd(nvar("a"), nvar("z"))),
+                    _mul(nvar("a"), nvar("ee")),
+                    _sub(nvar("x"), nvar("y")),
+                    _sym(_sub(nvar("x"), nvar("y")),
+                         _mul(nvar("a"), nvar("ee")),
+                         _trans(_sub(nvar("x"), nvar("y")), nvar("dd"),
+                                _mul(nvar("a"), nvar("ee")),
+                                hsub, hd_eq)),
+                    dvd_e)
+    inner_e = _exists_elim(
+        nlam("e", Nat, _eq(nvar("__w"), _add(nvar("__w2"), nvar("e")))),
+        _dvd(nvar("a"), _sub(nvar("x"), nvar("y"))),
+        result, h_i, e_name="eee", w_name="ee", h_name="hie")
+    inner_d = _exists_elim(
+        nlam("k", Nat, _eq(nvar("x"), _add(nvar("y"), nvar("k")))),
+        _dvd(nvar("a"), _sub(nvar("x"), nvar("y"))),
+        inner_e, h_exists, e_name="edd", w_name="dd", h_name="hdd")
+    val = nlam(
+        "a", Nat, nlam(
+            "x", Nat, nlam(
+                "y", Nat, nlam(
+                    "hane", _not(_eq(nvar("a"), Zero)), nlam(
+                        "hx", _dvd(nvar("a"), nvar("x")), nlam(
+                            "hy", _dvd(nvar("a"), nvar("y")), nlam(
+                                "hd_le", _le(nvar("y"), nvar("x")),
+                                _exists_elim(
+                                    pred_x,
+                                    _dvd(nvar("a"),
+                                         _sub(nvar("x"), nvar("y"))),
+                                    _exists_elim(
+                                        pred_y,
+                                        _dvd(nvar("a"),
+                                             _sub(nvar("x"), nvar("y"))),
+                                        inner_d, nvar("hy"),
+                                        e_name="ey", w_name="__w2",
+                                        h_name="__hw2"),
+                                    nvar("hx"), e_name="ex",
+                                    w_name="__w", h_name="__hw"))))))))
+    b.add_theorem("dvd_sub", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
 def declare_primes(env: Environment) -> None:
     """Declare the number-theory vocabulary and prove Euclid's theorem."""
     b = TermBuilder(env)
@@ -2360,3 +2663,4 @@ def declare_primes(env: Environment) -> None:
     _declare_prime_divisor(env, b)
     _declare_fact_lemmas(env, b)
     _declare_euclid(env, b)
+    _declare_sub_lemmas(env, b)

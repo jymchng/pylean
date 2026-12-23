@@ -107,6 +107,15 @@ it reduced. `length (cons a xs)` reduces to `succ (length xs)` (the IH is the
 recursive result), and a motive built from the parameter (`motive b = Box Nat`)
 is covered as well.
 
+`Environment.copy()` is an independent environment: the declaration map, the
+per-kind index, the cached sorted name list, the simp-lemma list, the module
+records and the version counter are all copied, so a declaration added to (or
+removed from) either side is invisible to the other.  The declarations
+themselves are shared on purpose - a `Declaration` is treated as immutable once
+admitted - and every query returns a fresh list, so editing a `decl_names()` or
+`of_kind()` result cannot reach the store.  `tests/kernel/test_environment_copy.py`
+pins each of those.
+
 The environment is append-only and imports are idempotent: admitting a
 declaration that is identical to the one already stored (same class, universe
 parameters, type and value) is a no-op that returns the stored declaration and

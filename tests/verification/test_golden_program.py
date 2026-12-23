@@ -40,6 +40,7 @@ MODELLED_STATEMENTS = (
     "For",
     "Match",
     "Try",
+    "Expr",
     "Return",
 )
 

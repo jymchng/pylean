@@ -28,7 +28,8 @@ from pylean.verification.semantics import (
     Var,
 )
 from pylean.verification.weakest_precondition import (
-    Assign, Assert, Break, Continue, Fail, If, Return, UnrolledFor, While,
+    Assign, Assert, Break, Continue, Fail, If, Noop, Return, UnrolledFor,
+    While,
 )
 from pylean.verification import vc_generator as vc
 from pylean.verification.vc_generator import (
@@ -513,6 +514,38 @@ def accumulate_shift(x: int) -> int:
 def with_pass(x: int) -> int:
     import math
     pass
+    return x
+
+
+def print_stmt(x: int) -> int:
+    print(x)
+    return x
+
+
+def print_index(xs: int, i: int) -> int:
+    print(xs[i])
+    return 0
+
+
+def print_division(n: int, d: int) -> int:
+    print(n // d)
+    return 0
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda n, result: result == n + 1)
+def with_print(n: int) -> int:
+    x = n + 1
+    print(x)
+    return x
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda n, result: result == n + 1)
+def without_print(n: int) -> int:
+    x = n + 1
     return x
 
 
@@ -1161,6 +1194,25 @@ class TestTranslateBody:
             stmts, scope = ctx.translate_stmt(node, ctx.base_scope)
             assert stmts == []
             assert scope == ctx.base_scope
+
+    def test_print_is_a_noop_that_keeps_its_operands(self):
+        """`print(x)` changes no state but x is still evaluated: the
+        statement keeps the translated operand for the safety walk."""
+        stmts, _ = translate_body(print_stmt, {"x": X})
+        assert stmts == [Noop([X]), Return(X)]
+
+    def test_print_keeps_the_scope(self):
+        ctx = vc._BodyTranslator({"x": X})
+        node = pyast.parse("print(x)").body[0]
+        stmts, scope = ctx.translate_stmt(node, dict(ctx.base_scope))
+        assert stmts == [Noop([X])]
+        assert scope == {"x": X}
+
+    def test_print_operands_are_translated_for_safety(self):
+        stmts, _ = translate_body(print_index,
+                                 {"xs": Var("xs"), "i": Var("i")})
+        assert stmts == [Noop([S.ListElem("xs", Var("i"))]),
+                         Return(IntVal(0))]
 
     def test_decorated_function_source_is_handled(self):
         stmts, _ = translate_body(increment, {"x": X})
@@ -1891,6 +1943,34 @@ class TestVerifyProgram:
         kinds = [(o.kind, o.status) for o in report.obligations]
         assert ("loop invariant preservation", "VERIFIED") in kinds
         assert ("postcondition", "VERIFIED") in kinds
+
+    def test_print_does_not_change_the_obligations(self):
+        """A function with a print has exactly the obligations it has
+        without one: the print is a no-op whose operands carry no obligation
+        of their own here."""
+        with_report = verify_program(with_print)
+        without_report = verify_program(without_print)
+        assert with_report.verified is True
+        assert [(o.kind, o.status, o.formula)
+                for o in with_report.obligations] == \
+            [(o.kind, o.status, o.formula)
+             for o in without_report.obligations]
+
+    def test_print_with_an_unchecked_index_is_failed(self):
+        """`print(xs[i])` is not silently dropped: the index-bounds
+        obligation is generated from the print's operand and stays FAILED
+        without a guard."""
+        report = verify_program(print_index)
+        bounds = [o for o in report.obligations if o.kind == "index bounds"]
+        assert len(bounds) == 1
+        assert bounds[0].status == "FAILED"
+        assert report.verified is False
+
+    def test_print_with_an_unchecked_division_is_failed(self):
+        report = verify_program(print_division)
+        div = [o for o in report.obligations if o.kind == "division safety"]
+        assert len(div) == 1
+        assert div[0].status == "FAILED"
 
     def test_loop_without_invariant_comment_is_rejected(self):
         with pytest.raises(ValueError,

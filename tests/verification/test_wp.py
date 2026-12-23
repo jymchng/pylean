@@ -142,6 +142,18 @@ class TestWpSimpleStatements:
                        Eq(Var("__result__"), IntVal(2)))
         assert result == Eq(Add(Var("x"), IntVal(1)), IntVal(2))
 
+    def test_statements_after_a_return_are_dropped(self):
+        """A return is terminal: the rest of its block is unreachable, so
+        `wp([return e, ...rest], Q)` equals `wp([return e], Q)`, and the tail
+        contributes no side obligation either."""
+        Q = Eq(Var("__result__"), IntVal(1))
+        alone, alone_obl = wp([Return(IntVal(1))], Q)
+        tail = [Fail("unreachable"),
+                Assign("y", ListElem("xs", Var("i"))),
+                Return(IntVal(2))]
+        both, both_obl = wp([Return(IntVal(1))] + tail, Q)
+        assert both == alone == BoolVal(True)
+        assert both_obl == alone_obl == []
     def test_a_return_in_a_loop_body_is_checked_against_the_function_postcondition(self):
         """The While rule gives its body the invariant as the loop's own
         postcondition, but a `return` leaves the *function*: its obligation is
@@ -486,6 +498,16 @@ class TestSafetyObligations:
     def test_no_obligations_for_safe_program(self):
         stmts = [Assign("x", Add(Var("x"), IntVal(1))), Return(Var("x"))]
         assert safety_obligations(stmts) == []
+
+    def test_the_safety_walk_stops_at_a_return(self):
+        """Dead code after a return cannot raise, so it gets no obligation."""
+        stmts = [Return(IntVal(1)),
+                 Assign("r", FloorDiv(Var("x"), IntVal(0)))]
+        assert safety_obligations(stmts) == []
+        # the same assignment before the return is still checked
+        live = [Assign("r", FloorDiv(Var("x"), IntVal(0))),
+                Return(IntVal(1))]
+        assert len(safety_obligations(live)) == 1
 
     def test_floordiv_by_variable_needs_nonzero_guard(self):
         stmts = [Assign("r", FloorDiv(Var("x"), Var("y")))]

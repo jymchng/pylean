@@ -644,11 +644,12 @@ def verify_program(f: Callable,
                  for i in getattr(f, "__pylean_invariant__", [])]
     stmts, _scopes = translate_body(f, scope)
     # A contract the translator has no rule for is an obligation, not an
-    # abort: one `Fail` per construct, appended so wp meets it first and the
-    # report opens with the reason. The rest of the body is still analysed,
-    # because wp's Fail rule records the obligation and continues.
-    for reason in unsupported:
-        stmts.append(Fail(reason))
+    # abort: one `Fail` per construct, placed at the entry of the body so it
+    # can never be mistaken for unreachable code (a `Fail` appended after the
+    # last `return` would be dropped as dead). wp records the obligation and
+    # continues, so the rest of the body is still analysed.
+    if unsupported:
+        stmts = [Fail(reason) for reason in unsupported] + stmts
 
     obligations: List[Obligation] = []
     pre = _conjoin(requires) if requires else BoolVal(True)

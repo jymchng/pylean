@@ -106,6 +106,16 @@ rendered with `to_dict`, written as JSON, read back with
 pins that for the whole stdlib, and pins the other direction too: documents
 with a corrupted proof term, axiom list or kernel version are rejected.
 
+The document carries a `schema` field (`"pylean-certificate-1"`,
+`CERTIFICATE_SCHEMA` in `kernel/certificates.py`) because the loader finds
+the rest of the fields by name: a renamed field or a different axiom
+encoding would otherwise be read as something it is not. The loader checks
+it before reading anything else and rejects a missing or unknown schema with
+a message naming both the schema it reads and what it found. That check is
+separate from the kernel-version check, which stays where it was, in
+`check_certificate`: the schema says how the document is shaped, the kernel
+version says which kernel validated the proof.
+
 ## The untrusted layers
 
 ### Front end and module system

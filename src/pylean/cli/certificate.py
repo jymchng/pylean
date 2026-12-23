@@ -9,6 +9,7 @@ command that needs it.
 The document is JSON::
 
     {
+      "schema": "pylean-certificate-1",
       "name": "nat_refl",
       "statement": "(n : Nat) -> (Nat #0 #0)",
       "proof_term": "(fun (n : Nat) => ({Eq.refl 1} Nat #0))",
@@ -17,10 +18,14 @@ The document is JSON::
       "dependencies": [...]
     }
 
-Only ``name``, ``statement`` and ``proof_term`` are required; ``axioms``
-defaults to the empty footprint and ``kernel_version`` to the running
-kernel's version.  A document that does not parse is an error, never a
-partially built certificate: the caller exits 1 with the message.
+``schema`` identifies the document format (``CERTIFICATE_SCHEMA`` in
+``pylean.kernel.certificates``); a document with a missing or different
+schema is rejected before any field is read, so an old or foreign format
+cannot be silently misread.  Of the fields, ``name``, ``statement`` and
+``proof_term`` are required; ``axioms`` defaults to the empty footprint and
+``kernel_version`` to the running kernel's version.  A document that does
+not parse is an error, never a partially built certificate: the caller
+exits 1 with the message.
 
 The text syntax is ambiguous in principle (a ``Pi`` argument is not
 parenthesised by ``to_string``), so the parser is deliberately
@@ -52,7 +57,7 @@ from pylean.kernel import (
     level_succ,
     level_zero,
 )
-from pylean.kernel.certificates import ProofCertificate
+from pylean.kernel.certificates import CERTIFICATE_SCHEMA, ProofCertificate
 from pylean.kernel.universes import Level
 from pylean.version import KERNEL_VERSION
 
@@ -277,6 +282,19 @@ def load_certificate(text: str) -> ProofCertificate:
         raise CertificateError("not valid JSON: %s" % e) from e
     if not isinstance(doc, dict):
         raise CertificateError("a certificate document must be a JSON object")
+
+    # The schema is checked before any field is read: the verifier finds the
+    # rest of the document by name, so a renamed or re-encoded field in an old
+    # format would otherwise be read as something it is not.
+    if "schema" not in doc:
+        raise CertificateError(
+            "the certificate has no 'schema' field: this loader reads %r, "
+            "found nothing" % (CERTIFICATE_SCHEMA,))
+    schema = doc["schema"]
+    if schema != CERTIFICATE_SCHEMA:
+        raise CertificateError(
+            "unknown certificate schema: this loader reads %r, found %r"
+            % (CERTIFICATE_SCHEMA, schema))
 
     def field(name: str) -> object:
         if name not in doc:

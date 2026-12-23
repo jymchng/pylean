@@ -15,15 +15,21 @@ This test walks every ``TheoremDecl`` in ``build_stdlib()``:
 3. load it with ``load_certificate`` and require ``check_certificate`` to
    accept it with the same axiom footprint.
 
-It also corrupts one document per field class -- the proof term, the axiom
-list and the kernel version -- and requires each to be *rejected*, so the
-success path above cannot pass because everything is accepted.
+It also corrupts one document per field class -- the schema, the proof term,
+the axiom list and the kernel version -- and requires each to be *rejected*,
+so the success path above cannot pass because everything is accepted.
 """
 
 import json
 
+import pytest
+
 from pylean.cli.certificate import CertificateError, load_certificate
-from pylean.kernel.certificates import ProofCertificate, check_certificate
+from pylean.kernel.certificates import (
+    CERTIFICATE_SCHEMA,
+    ProofCertificate,
+    check_certificate,
+)
 from pylean.kernel.environment import TheoremDecl
 from pylean.stdlib import build_stdlib
 from pylean.version import KERNEL_VERSION
@@ -122,3 +128,42 @@ def test_an_unreadable_document_is_an_error_not_a_certificate():
         except CertificateError:
             continue
         raise AssertionError("load_certificate accepted %r" % text)
+
+
+def test_the_document_carries_the_schema():
+    env, _ = _stdlib()
+    assert _document(env)["schema"] == CERTIFICATE_SCHEMA
+
+
+def test_a_document_with_no_schema_is_rejected():
+    """A document without a schema is not guessed at: the message names the
+    schema this loader reads and says that nothing was found."""
+    env, _ = _stdlib()
+    doc = _document(env)
+    del doc["schema"]
+    with pytest.raises(CertificateError) as exc:
+        load_certificate(json.dumps(doc))
+    message = str(exc.value)
+    assert CERTIFICATE_SCHEMA in message
+    assert "found nothing" in message
+
+
+def test_a_document_with_an_unknown_schema_is_rejected():
+    """A document from another format is rejected by name, before any field
+    is read - it is never misread as this format."""
+    env, _ = _stdlib()
+    doc = _document(env)
+    doc["schema"] = "pylean-certificate-999"
+    with pytest.raises(CertificateError) as exc:
+        load_certificate(json.dumps(doc))
+    message = str(exc.value)
+    assert CERTIFICATE_SCHEMA in message
+    assert "pylean-certificate-999" in message
+
+
+def test_the_schema_is_checked_before_the_fields():
+    """A document with an unknown schema and no terms reports the schema, not
+    a missing 'statement' field."""
+    with pytest.raises(CertificateError) as exc:
+        load_certificate(json.dumps({"schema": "other", "name": "x"}))
+    assert "unknown certificate schema" in str(exc.value)

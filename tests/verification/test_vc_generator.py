@@ -1767,6 +1767,61 @@ class TestFunctionInvariantAtEveryExit:
             [("postcondition", "VERIFIED")]
 
 # ---------------------------------------------------------------------------
+# the obligation order
+# ---------------------------------------------------------------------------
+
+class TestObligationOrder:
+    def test_nested_loops_are_in_source_order(self):
+        """The wp walk runs backwards, so before ordering the inner loop's
+        obligations came first; the golden list is the outer loop's (line 5)
+        before the inner one's (line 8), and the postcondition last."""
+        report = verify_program(nested_sum)
+        assert [o.kind for o in report.obligations] == [
+            "loop invariant initialization (line 5)",
+            "loop invariant preservation (line 5)",
+            "loop exit (line 5)",
+            "loop invariant initialization (line 8)",
+            "loop invariant preservation (line 8)",
+            "loop exit (line 8)",
+            "postcondition",
+        ]
+
+    def test_safety_before_postcondition(self):
+        """A second golden list: the safety obligation precedes the
+        postcondition, and both keep their status."""
+        report = verify_program(safe_div)
+        assert [(o.kind, o.status) for o in report.obligations] == [
+            ("division safety", "FAILED"),
+            ("postcondition", "VERIFIED"),
+        ]
+
+    def test_two_runs_give_the_same_list(self):
+        first = verify_program(nested_inner_invariant_fails)
+        second = verify_program(nested_inner_invariant_fails)
+        assert [(o.kind, o.status) for o in first.obligations] == \
+            [(o.kind, o.status) for o in second.obligations]
+
+    def test_one_line_sorts_by_the_documented_kind_order(self):
+        shuffled = [Obligation(k, BoolVal(True), "FAILED")
+                    for k in reversed(vc.OBLIGATION_KIND_ORDER)]
+        ordered = vc.order_obligations(shuffled)
+        assert [o.kind for o in ordered] == vc.OBLIGATION_KIND_ORDER
+
+    def test_unattributed_obligations_come_last(self):
+        obs = [Obligation("postcondition", BoolVal(True), "FAILED"),
+               Obligation("loop exit (line 2)", BoolVal(True), "FAILED"),
+               Obligation("unsupported construct: a closure", BoolVal(True),
+                          "FAILED")]
+        assert [o.kind for o in vc.order_obligations(obs)] == [
+            "loop exit (line 2)",
+            "unsupported construct: a closure",
+            "postcondition",
+        ]
+
+    def test_unlisted_kinds_keep_generation_order(self):
+        obs = [Obligation("zeta", BoolVal(True), "FAILED"),
+               Obligation("alpha", BoolVal(True), "FAILED")]
+        assert [o.kind for o in vc.order_obligations(obs)] == ["zeta", "alpha"]
 # a `return` inside a loop body leaves the function
 # ---------------------------------------------------------------------------
 

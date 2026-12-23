@@ -736,7 +736,7 @@ an unresolved obligation. The exit status is the same table for both commands an
 both modes: 0 only for `VERIFIED`, 1 for `PARTIALLY VERIFIED`, `FAILED`, a
 load error or a function the verifier cannot analyse.
 
-## `pylean certificate-verify FILE [--json]`
+## `pylean certificate-verify [FILE | --emit NAME] [--json]`
 
 Re-validates a serialised proof certificate with the kernel. `FILE` is a
 JSON document in the shape `ProofCertificate.to_dict()` produces
@@ -810,6 +810,30 @@ With `--json` the result is one object instead of the text:
 
 `axioms` is the footprint recorded in the document; `error` carries the
 rejection reason (or the read/parse error) when `ok` is `false`.
+
+### `--emit NAME`
+
+The producing half: instead of reading a certificate, write the certificate of
+the standard library's declaration `NAME` -- its type as the statement and its
+proof term as the value -- as the same JSON document, on standard output.
+`--json` has no effect here, because the document is already JSON.
+
+```bash
+pylean certificate-verify --emit add_zero > add_zero.json
+pylean certificate-verify add_zero.json
+```
+
+```
+certificate: add_zero
+  kernel version: pylean-kernel-1
+  axioms: none
+  result: VERIFIED
+```
+
+`FILE` and `--emit` are mutually exclusive and one of them is required: giving
+both, or neither, is an argparse usage error (exit 2). An unknown `NAME` prints
+`CERTIFICATE ERROR: unknown declaration: NAME` and exits 1, as does a
+declaration with no proof term to certify (an inductive, for example).
 
 ## `pylean version`
 

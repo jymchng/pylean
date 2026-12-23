@@ -807,10 +807,14 @@ def cmd_certificate_verify(args) -> int:
     the kernel), then handed to ``check_certificate`` against a fresh
     standard library.  Any rejection is exit 1: a certificate is either
     independently verified or it is not.
+
+    With ``--emit NAME`` the command does the opposite: it builds the
+    certificate of the standard library's declaration ``NAME`` and prints it
+    in the same schema, so the verifier can be run on it unchanged.
     """
     from pylean.api import reset_environment
     from pylean.cli.certificate import CertificateError, load_certificate
-    from pylean.kernel.certificates import check_certificate
+    from pylean.kernel.certificates import check_certificate, make_certificate
 
     as_json = getattr(args, "json", False)
     path = args.file
@@ -829,6 +833,26 @@ def cmd_certificate_verify(args) -> int:
         else:
             print("CERTIFICATE ERROR: " + message, file=sys.stderr)
         return 1
+
+    emit = getattr(args, "emit", None)
+    if emit:
+        # The producing half: the document a certificate is, written by the
+        # same schema the reader below consumes, so `--emit X > c.json` can be
+        # fed back unchanged.  `--json` is ignored here - the document is JSON.
+        env = reset_environment()
+        decl = env.find(emit)
+        if decl is None:
+            return fail("unknown declaration: " + emit)
+        value = getattr(decl, "value", None)
+        if value is None:
+            return fail("declaration %s has no proof term to certify" % emit)
+        try:
+            cert = make_certificate(env, emit, decl.type, value)
+        except KernelError as e:
+            return fail("the kernel rejected %s's declaration: %s"
+                        % (emit, e.message))
+        print(json.dumps(cert.to_dict(), indent=2))
+        return 0
 
     try:
         with open(path, encoding="utf-8") as fh:
@@ -941,10 +965,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_version)
 
     p = sub.add_parser("certificate-verify",
-                       help="re-validate a serialised proof certificate")
-    p.add_argument("file")
+                       help="re-validate a serialised proof certificate, "
+                            "or write one")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("file", nargs="?",
+                        help="the certificate document to re-validate")
+    source.add_argument("--emit", metavar="NAME",
+                        help="write the certificate of NAME as JSON instead "
+                             "of reading one")
     p.add_argument("--json", action="store_true",
-                   help="print the result as one JSON object")
+                   help="print the result as one JSON object (ignored by "
+                        "--emit, whose document is already JSON)")
     p.set_defaults(fn=cmd_certificate_verify)
     return parser
 

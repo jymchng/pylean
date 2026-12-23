@@ -181,6 +181,88 @@ def test_certificate_verify_json_rejection(certificate, tmp_path, capsys):
     assert "axiom footprint mismatch" in payload["error"]
 
 
+# ---------------------------------------------------------------------------
+# --emit NAME: the producing half
+# ---------------------------------------------------------------------------
+
+
+def test_emit_prints_the_certificate_document(capsys):
+    """--emit writes the same schema the verifier reads, and exits 0."""
+    from pylean.cli.certificate import load_certificate
+    from pylean.kernel.certificates import CERTIFICATE_SCHEMA
+
+    assert main(["certificate-verify", "--emit", "add_zero"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    doc = json.loads(captured.out)
+    assert doc["schema"] == CERTIFICATE_SCHEMA
+    assert doc["name"] == "add_zero"
+    assert doc["kernel_version"] == KERNEL_VERSION
+    # The loader the verifier uses accepts the document unchanged.
+    cert = load_certificate(captured.out)
+    assert cert.name == "add_zero"
+
+
+def test_emit_round_trips_through_the_verifier(tmp_path, capsys):
+    """--emit X > c.json, then certificate-verify c.json, exits 0.
+
+    The statement leg (`--statement X`) belongs to card #187; when that flag
+    is on the base it is exercised too, otherwise the same property is
+    asserted directly: the emitted statement is the declaration's type.
+    """
+    assert main(["certificate-verify", "--emit", "add_zero"]) == 0
+    document = capsys.readouterr().out
+    path = tmp_path / "emitted.json"
+    path.write_text(document, encoding="utf-8")
+
+    assert main(["certificate-verify", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "certificate: add_zero" in out
+    assert "result: VERIFIED" in out
+
+    from pylean.cli.certificate import load_certificate
+    from pylean.kernel import Converter
+    cert = load_certificate(document)
+    env = build_stdlib()
+    assert Converter(env).is_def_eq(cert.statement, env.get("add_zero").type)
+
+    try:
+        code = main(["certificate-verify", str(path), "--statement",
+                     "add_zero"])
+    except SystemExit as exc:
+        if exc.code == 2:
+            pytest.skip("--statement is not on this base yet (card #187)")
+        raise
+    assert code == 0
+
+
+def test_emit_unknown_name_is_an_error(capsys):
+    assert main(["certificate-verify", "--emit", "no_such_decl_xyz"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("CERTIFICATE ERROR:")
+    assert "unknown declaration: no_such_decl_xyz" in err
+
+
+def test_emit_a_declaration_without_a_proof_term(capsys):
+    """An inductive has a type but no value: there is no proof to certify."""
+    assert main(["certificate-verify", "--emit", "Nat"]) == 1
+    err = capsys.readouterr().err
+    assert "has no proof term to certify" in err
+
+
+def test_emit_together_with_a_file_is_a_usage_error(certificate):
+    """FILE and --emit are exclusive: argparse rejects the pair with exit 2."""
+    with pytest.raises(SystemExit) as exc:
+        main(["certificate-verify", str(certificate), "--emit", "add_zero"])
+    assert exc.value.code == 2
+
+
+def test_certificate_verify_needs_a_file_or_emit():
+    with pytest.raises(SystemExit) as exc:
+        main(["certificate-verify"])
+    assert exc.value.code == 2
+
+
 def test_terms_round_trip_through_the_text_rendering():
     """Every stdlib statement and proof survives to_string -> parse_term.
 

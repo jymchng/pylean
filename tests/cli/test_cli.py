@@ -131,6 +131,21 @@ def plain_helper(x):
     return x
 '''
 
+LOOP_CONTRACT_MODULE = '''\
+from pylean.verification import contract, requires, ensures
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda n, result: result >= 0)
+def count(n):
+    i = 0
+    # invariant: i >= 0
+    while i < n:
+        i = i + 1
+    return i
+'''
+
 FAILING_CONTRACT_MODULE = '''\
 from pylean.verification import contract, requires, ensures
 
@@ -1276,3 +1291,55 @@ def test_interactive_with_file_continues_last_theorem(monkeypatch, tmp_path,
     out = capsys.readouterr().out
     assert "theorem my_refl:" in out
     assert "Kernel verification: SUCCESS." in out
+
+
+# ---------------------------------------------------------------------------
+# --json obligation attribution
+# ---------------------------------------------------------------------------
+
+
+def test_json_obligations_carry_kind_and_loop_line(tmp_path, capsys):
+    """A loop obligation's label becomes data: base kind plus loop_line.
+
+    The human report keeps the joined label, so the two spellings are
+    asserted against each other on the same file: the JSON's loop_line is the
+    number the human line carries (the analyzer's own line attribution, not a
+    file line this test would have to re-derive).
+    """
+    import re
+
+    path = _write(tmp_path, "loop_contract.py", LOOP_CONTRACT_MODULE)
+
+    assert main(["verify-program", path]) == 0
+    human = capsys.readouterr().out
+    m = re.search(r"loop invariant preservation \(line (\d+)\)", human)
+    assert m, human
+    line = int(m.group(1))
+
+    assert main(["verify-program", path, "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    obligations = payload[0]["obligations"]
+
+    loop = [o for o in obligations
+            if o["kind"] == "loop invariant preservation"]
+    assert len(loop) == 1
+    assert loop[0]["loop_line"] == line
+    assert isinstance(loop[0]["loop_line"], int)
+
+    post = [o for o in obligations if o["kind"] == "postcondition"]
+    assert len(post) == 1
+    assert post[0]["loop_line"] is None
+
+    for o in obligations:
+        assert set(o) == {"kind", "loop_line", "status", "backend", "reason",
+                          "formula"}
+
+
+def test_json_obligations_of_a_non_loop_function_have_no_line(tmp_path, capsys):
+    path = _write(tmp_path, "plain_contract.py", GOOD_CONTRACT_MODULE)
+    assert main(["report", path, "--json"]) == 0
+    obligations = json.loads(capsys.readouterr().out)[0]["obligations"]
+    assert obligations
+    assert all(o["loop_line"] is None for o in obligations)

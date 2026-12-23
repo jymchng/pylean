@@ -63,12 +63,14 @@ def env():
 def test_simp_set_contains_extended_nat_lemmas():
     names = {name for name, _ordered in SIMPLE_SIMP_LEMMAS}
     for lemma in ("zero_add", "mul_one", "one_mul", "add_assoc",
-                  "add_right_comm"):
+                  "add_right_comm", "mul_assoc", "left_distrib",
+                  "right_distrib"):
         assert lemma in names
 
 
 def test_new_lemmas_are_axiom_free(env):
-    for lemma in ("zero_add", "mul_one", "one_mul"):
+    for lemma in ("zero_add", "mul_one", "one_mul", "right_distrib",
+                  "mul_assoc"):
         assert env.find(lemma) is not None
         assert env.transitive_axioms(lemma) == []
 
@@ -118,3 +120,61 @@ def test_simp_does_not_loop_on_rfl_lemmas(env):
     stmt = Pi("n", Const("Nat"),
               _eq(_succ(Var(0)), _add(_ZERO, _succ(Var(0)))))
     assert _close_with(env, stmt, 1, list(SIMPLE_SIMP_LEMMAS)) is not None
+
+
+# ---------------------------------------------------------------------------
+# multiplication: distributivity, associativity and commutativity
+# ---------------------------------------------------------------------------
+
+def _forall3(body):
+    return Pi("a", Const("Nat"),
+              Pi("b", Const("Nat"), Pi("c", Const("Nat"), body)))
+
+
+def test_right_distrib_closes(env):
+    """a * (b + c) = a * b + a * c, closed by right_distrib."""
+    stmt = _forall3(_eq(_mul(Var(2), _add(Var(1), Var(0))),
+                        _add(_mul(Var(2), Var(1)), _mul(Var(2), Var(0)))))
+    assert _close_with(env, stmt, 3, list(SIMPLE_SIMP_LEMMAS)) is not None
+
+
+def test_left_distrib_closes(env):
+    """(a + b) * c = a * c + b * c, closed by left_distrib."""
+    stmt = _forall3(_eq(_mul(_add(Var(2), Var(1)), Var(0)),
+                        _add(_mul(Var(2), Var(0)), _mul(Var(1), Var(0)))))
+    assert _close_with(env, stmt, 3, list(SIMPLE_SIMP_LEMMAS)) is not None
+
+
+def test_mul_assoc_closes(env):
+    """(a * b) * c = a * (b * c), closed by mul_assoc."""
+    stmt = _forall3(_eq(_mul(_mul(Var(2), Var(1)), Var(0)),
+                        _mul(Var(2), _mul(Var(1), Var(0)))))
+    assert _close_with(env, stmt, 3, list(SIMPLE_SIMP_LEMMAS)) is not None
+
+
+def test_mul_zero_closes(env):
+    """a * 0 = 0, closed by mul_zero."""
+    stmt = Pi("n", Const("Nat"), _eq(_mul(Var(0), _ZERO), _ZERO))
+    assert _close_with(env, stmt, 1, list(SIMPLE_SIMP_LEMMAS)) is not None
+
+
+def test_mul_comm_closes(env):
+    """a * b = b * a: the ordered lemma is compared on the instantiated
+    equation, so it rewrites once and rfl finishes instead of looping."""
+    stmt = Pi("a", Const("Nat"),
+              Pi("b", Const("Nat"),
+                 _eq(_mul(Var(1), Var(0)), _mul(Var(0), Var(1)))))
+    assert _close_with(env, stmt, 2, list(SIMPLE_SIMP_LEMMAS)) is not None
+
+
+def test_a_false_multiplication_goal_stays_open(env):
+    """a * (b + c) = a * b is not true, and simp must not "close" it."""
+    stmt = _forall3(_eq(_mul(Var(2), _add(Var(1), Var(0))),
+                        _mul(Var(2), Var(1))))
+    assert _close_with(env, stmt, 3, list(SIMPLE_SIMP_LEMMAS)) is None
+
+
+def test_a_false_mul_zero_goal_stays_open(env):
+    """a * 0 = a is not true, and simp must not "close" it."""
+    stmt = Pi("n", Const("Nat"), _eq(_mul(Var(0), _ZERO), Var(0)))
+    assert _close_with(env, stmt, 1, list(SIMPLE_SIMP_LEMMAS)) is None

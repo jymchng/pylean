@@ -507,6 +507,113 @@ def _prove_mul(env: Environment, b: TermBuilder) -> None:
                     _nat_rec(motive, case_zero, case_succ, nvar("n"))))
     b.add_theorem("mul_comm", to_de_brujin(ty, []), to_de_brujin(val, []))
 
+    # -- right_distrib : forall a b c, mul a (add b c) = add (mul a b) (mul a c)
+    # from left_distrib and commutativity:
+    #   a*(b+c) = (b+c)*a = b*a + c*a = a*b + a*c
+    ty = npi("a", Nat,
+             npi("b", Nat,
+                 npi("c", Nat,
+                     _n_eq(_mul(nvar("a"), _add(nvar("b"), nvar("c"))),
+                           _add(_mul(nvar("a"), nvar("b")),
+                                _mul(nvar("a"), nvar("c")))))))
+    h1 = napp(nconst("mul_comm"), nvar("a"), _add(nvar("b"), nvar("c")))
+    h2 = napp(nconst("left_distrib"), nvar("b"), nvar("c"), nvar("a"))
+    h3 = napp(nconst("cong"), Nat, Nat,
+              nlam("x", Nat, _add(nvar("x"), _mul(nvar("c"), nvar("a")))),
+              _mul(nvar("b"), nvar("a")),
+              _mul(nvar("a"), nvar("b")),
+              napp(nconst("mul_comm"), nvar("b"), nvar("a")))
+    h4 = napp(nconst("cong"), Nat, Nat,
+              nlam("y", Nat, _add(_mul(nvar("a"), nvar("b")), nvar("y"))),
+              _mul(nvar("c"), nvar("a")),
+              _mul(nvar("a"), nvar("c")),
+              napp(nconst("mul_comm"), nvar("c"), nvar("a")))
+    val = nlam("a", Nat,
+               nlam("b", Nat,
+                    nlam("c", Nat,
+                         napp(nconst("eq_trans"), Nat,
+                              _mul(nvar("a"), _add(nvar("b"), nvar("c"))),
+                              _mul(_add(nvar("b"), nvar("c")), nvar("a")),
+                              _add(_mul(nvar("a"), nvar("b")),
+                                   _mul(nvar("a"), nvar("c"))),
+                              h1,
+                              napp(nconst("eq_trans"), Nat,
+                                   _mul(_add(nvar("b"), nvar("c")), nvar("a")),
+                                   _add(_mul(nvar("b"), nvar("a")),
+                                        _mul(nvar("c"), nvar("a"))),
+                                   _add(_mul(nvar("a"), nvar("b")),
+                                        _mul(nvar("a"), nvar("c"))),
+                                   h2,
+                                   napp(nconst("eq_trans"), Nat,
+                                        _add(_mul(nvar("b"), nvar("a")),
+                                             _mul(nvar("c"), nvar("a"))),
+                                        _add(_mul(nvar("a"), nvar("b")),
+                                             _mul(nvar("c"), nvar("a"))),
+                                        _add(_mul(nvar("a"), nvar("b")),
+                                             _mul(nvar("a"), nvar("c"))),
+                                        h3, h4))))))
+    b.add_theorem("right_distrib", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+    # -- mul_assoc : forall a b c, mul (mul a b) c = mul a (mul b c) -------------
+    # induction on c (mul recurses on its second argument), with right_distrib
+    # in the successor step.
+    ty = npi("a", Nat,
+             npi("b", Nat,
+                 npi("c", Nat,
+                     _n_eq(_mul(_mul(nvar("a"), nvar("b")), nvar("c")),
+                           _mul(nvar("a"),
+                                _mul(nvar("b"), nvar("c")))))))
+    motive = nlam("k", Nat,
+                  _n_eq(_mul(_mul(nvar("a"), nvar("b")), nvar("k")),
+                        _mul(nvar("a"), _mul(nvar("b"), nvar("k")))))
+    case_zero = _rfl(_mul(_mul(nvar("a"), nvar("b")), Zero))
+    ih_ty = _n_eq(_mul(_mul(nvar("a"), nvar("b")), nvar("k")),
+                  _mul(nvar("a"), _mul(nvar("b"), nvar("k"))))
+    h1 = napp(nconst("mul_succ"), _mul(nvar("a"), nvar("b")), nvar("k"))
+    s2 = napp(nconst("cong"), Nat, Nat,
+              nlam("x", Nat, _add(nvar("x"), _mul(nvar("a"), nvar("b")))),
+              _mul(_mul(nvar("a"), nvar("b")), nvar("k")),
+              _mul(nvar("a"), _mul(nvar("b"), nvar("k"))),
+              nvar("ih"))
+    s3 = napp(nconst("eq_symm"), Nat,
+              _mul(nvar("a"), _add(_mul(nvar("b"), nvar("k")), nvar("b"))),
+              _add(_mul(nvar("a"), _mul(nvar("b"), nvar("k"))),
+                   _mul(nvar("a"), nvar("b"))),
+              napp(nconst("right_distrib"), nvar("a"),
+                   _mul(nvar("b"), nvar("k")), nvar("b")))
+    s4 = _rfl(_mul(nvar("a"), _add(_mul(nvar("b"), nvar("k")), nvar("b"))))
+    case_succ = (
+        nlam("k", Nat,
+             nlam("ih", ih_ty,
+                  napp(nconst("eq_trans"), Nat,
+                       _mul(_mul(nvar("a"), nvar("b")), _succ(nvar("k"))),
+                       _add(_mul(_mul(nvar("a"), nvar("b")), nvar("k")),
+                            _mul(nvar("a"), nvar("b"))),
+                       _mul(nvar("a"), _mul(nvar("b"), _succ(nvar("k")))),
+                       h1,
+                       napp(nconst("eq_trans"), Nat,
+                            _add(_mul(_mul(nvar("a"), nvar("b")), nvar("k")),
+                                 _mul(nvar("a"), nvar("b"))),
+                            _add(_mul(nvar("a"), _mul(nvar("b"), nvar("k"))),
+                                 _mul(nvar("a"), nvar("b"))),
+                            _mul(nvar("a"), _mul(nvar("b"), _succ(nvar("k")))),
+                            s2,
+                            napp(nconst("eq_trans"), Nat,
+                                 _add(_mul(nvar("a"), _mul(nvar("b"), nvar("k"))),
+                                      _mul(nvar("a"), nvar("b"))),
+                                 _mul(nvar("a"),
+                                      _add(_mul(nvar("b"), nvar("k")),
+                                           nvar("b"))),
+                                 _mul(nvar("a"),
+                                      _mul(nvar("b"), _succ(nvar("k")))),
+                                 s3, s4))))))
+    val = nlam("a", Nat,
+               nlam("b", Nat,
+                    nlam("c", Nat,
+                         _nat_rec(motive, case_zero, case_succ, nvar("c")))))
+    b.add_theorem("mul_assoc", to_de_brujin(ty, []), to_de_brujin(val, []))
+
     # -- one_mul : forall n, mul (succ zero) n = n ------------------------------
     # from mul_comm and mul_one
     ty = npi("n", Nat, _n_eq(_mul(_succ(Zero), nvar("n")), nvar("n")))

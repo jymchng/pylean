@@ -175,13 +175,16 @@ discipline:
 
 - **`simp`** (`automation/simplifier.py`) applies registered `@simp`
   lemmas as proof-producing rewrites. Symmetric lemmas such as
-  commutativity are only applied when they reduce the term order, which
-  prevents rewrite loops. The default lemma set is `SIMPLE_SIMP_LEMMAS`
-  in that module: `add_zero`, `zero_add`, `mul_zero`, `zero_mul`,
-  `mul_one`, `one_mul`, `mul_succ`, `add_succ`, `add_assoc`,
-  `add_right_comm`, and the ordered `add_comm` / `mul_comm`. Each is a
-  kernel-checked, axiom-free theorem of the standard library
-  (`stdlib/nat.py`). The list is put into a canonical priority order
+  commutativity are only applied when they reduce the term order - compared
+  on the *instantiated* equation, so `mul_comm` cannot rewrite `b * a` back
+  to `a * b` forever - which prevents rewrite loops. A goal that is already
+  reflexive (or a hypothesis) is closed before any lemma is tried, so a
+  rewrite cannot move an answer away. The default lemma set is
+  `SIMPLE_SIMP_LEMMAS` in that module: `add_zero`, `zero_add`, `mul_zero`,
+  `zero_mul`, `mul_one`, `one_mul`, `mul_succ`, `add_succ`, `add_assoc`,
+  `add_right_comm`, `mul_assoc`, `left_distrib`, `right_distrib`, and the
+  ordered `add_comm` / `mul_comm`. Each is a kernel-checked, axiom-free
+  theorem of the standard library (`stdlib/nat.py`). The list is put into a canonical priority order
   (`ordered_lemmas`) before it is applied, so the same lemma set hands the
   same normal form and the same closed/open verdict to the goal however it
   was assembled; `tests/automation/test_simp_determinism.py` pins that by

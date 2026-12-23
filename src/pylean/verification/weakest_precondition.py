@@ -500,6 +500,11 @@ def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
                                              Not(Eq(s.value, IntVal(0)))))))
                 _expr_safety(s.value, guard, obligations)
             elif isinstance(s, If):
+                # The condition is evaluated before either branch, and its
+                # own index-bounds obligations follow the short-circuit order
+                # (`_expr_safety` adds the earlier operand as the guard of
+                # the later one), exactly as a loop guard's do.
+                _expr_safety(s.cond, guard, obligations)
                 walk(s.then, simplify(And(guard, s.cond)))
                 walk(s.orelse, simplify(And(guard, Not(s.cond))))
             elif isinstance(s, While):
@@ -512,7 +517,10 @@ def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
                              obligations)
                 walk(s.body, simplify(And(guard, And(s.invariant, s.cond))))
             elif isinstance(s, Assert):
-                pass
+                # `assert cond` evaluates cond on this path before it can
+                # fail, so its safety obligations are the condition's, in
+                # evaluation order.
+                _expr_safety(s.cond, guard, obligations)
             elif isinstance(s, Return):
                 _expr_safety(s.value, guard, obligations)
                 # Unreachable tail: nothing after a return in this sequence can

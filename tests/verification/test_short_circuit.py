@@ -9,6 +9,8 @@ evaluation order: `a[i]` is checked under `i < len(a)` in the first guard, and
 unconditionally (so FAILED) in the reversed one.
 """
 
+import pytest
+
 from pylean.verification.semantics import (
     And,
     BoolVal,
@@ -109,3 +111,85 @@ class TestShortCircuitGuard:
         exit_ = _of_kind(report, "loop exit")[0]
         assert exit_.formula == Implies(
             And(_INV, Or(Not(_bounds_index()), Not(_bounds_guard()))), _EXIT_Q)
+
+
+# ---------------------------------------------------------------------------
+# the same rule for `if` conditions and `assert`
+# ---------------------------------------------------------------------------
+#
+# The guards below spell out `0 <= i` before the index because the safety walk
+# deliberately does not assume the function's `@requires` (the same reason
+# `safe_div`'s division safety is FAILED even under `b != 0`): everything the
+# index needs has to appear to its *left* in the condition. That is exactly the
+# short-circuit property - `i < len(a) and a[i] == 0` alone leaves the lower
+# bound unproved, while putting it before the index discharges it.
+
+@contract
+@requires(lambda i: i >= 0)
+@ensures(lambda result: result == 0)
+def if_guarded(a: list, i: int) -> int:
+    if 0 <= i and i < len(a) and a[i] == 0:
+        return 0
+    return 0
+
+
+@contract
+@requires(lambda i: i >= 0)
+@ensures(lambda result: result == 0)
+def if_reversed(a: list, i: int) -> int:
+    if a[i] == 0 and i < len(a):
+        return 0
+    return 0
+
+
+@contract
+@requires(lambda i: i >= 0)
+@ensures(lambda result: result == 0)
+def assert_guarded(a: list, i: int) -> int:
+    assert 0 <= i and i < len(a) and a[i] == 0
+    return 0
+
+
+@contract
+@requires(lambda i: i >= 0)
+@ensures(lambda result: result == 0)
+def assert_reversed(a: list, i: int) -> int:
+    assert a[i] == 0 and i < len(a)
+    return 0
+
+
+class TestIfAndAssertConditions:
+    @pytest.mark.parametrize("fn,expected", [
+        (if_guarded, "VERIFIED"),
+        (if_reversed, "FAILED"),
+        (assert_guarded, "VERIFIED"),
+        (assert_reversed, "FAILED"),
+    ])
+    def test_condition_bounds_follow_evaluation_order(self, fn, expected):
+        """An index is safe only when its bound is to its left."""
+        report = verify_program(fn)
+        bounds = [o.status for o in report.obligations
+                  if o.kind == "index bounds"]
+        assert bounds == [expected], (fn.__name__, report.render())
+
+    def test_a_guarded_if_is_verified(self):
+        report = verify_program(if_guarded)
+        assert report.verified is True
+        assert "Result:  VERIFIED" in report.render()
+
+    def test_a_reversed_if_is_not_verified(self):
+        report = verify_program(if_reversed)
+        assert report.verified is False
+        assert [o.status for o in report.obligations
+                if o.kind == "index bounds"] == ["FAILED"]
+
+    def test_an_assert_is_checked_like_a_guard(self):
+        """The assert's condition is itself an obligation (so a guarded one is
+        not fully verified without assuming the condition), but its bounds
+        obligation follows the same evaluation order."""
+        guarded = verify_program(assert_guarded)
+        assert [o.status for o in guarded.obligations
+                if o.kind == "index bounds"] == ["VERIFIED"]
+        reversed_ = verify_program(assert_reversed)
+        assert [o.status for o in reversed_.obligations
+                if o.kind == "index bounds"] == ["FAILED"]

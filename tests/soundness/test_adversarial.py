@@ -51,7 +51,8 @@ def test_fuzzer_neither_crashes_nor_accepts_garbage():
         try:
             tc.infer(t, ctx)
             accepted += 1
-        except (IndexError, KernelError):
+        except KernelError:
+            # an ill-scoped term is a kernel error, not a Python exception
             rejected += 1
     assert accepted + rejected == 300
     # both outcomes must occur for the fuzzer to be meaningful

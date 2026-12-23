@@ -126,6 +126,15 @@ mutant to be either rejected by the kernel or definitionally equal to the
 original. A mutant the kernel accepts without being definitionally equal to
 the original fails the test and is printed.
 
+A de Bruijn index past the end of the local context is a free variable, and it
+is an ill-scoped *term*, not a Python accident: the checker rejects it with
+`KernelError` (kind `scope`, message `free variable Var(i) outside the local
+context (n entries)`), never with `LocalContext.get`'s `IndexError` and never by
+accepting it. `tests/kernel/test_free_vars.py` pins the direct variable, an
+index in a `Pi` domain, one under a lambda binder and the well-scoped control;
+`tests/cli/test_certificate_verify.py` pins the same rejection through
+`certificate-verify`, where the term arrives from a JSON document.
+
 Reduction is fuel-bounded: `Reducer` takes a step budget
 (`DEFAULT_FUEL = 200_000`, far above what the standard-library proofs
 need) and every beta/delta/zeta/iota step spends one unit. Exhaustion

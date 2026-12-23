@@ -69,8 +69,15 @@ class TypeChecker:
             return Sort(e.level.normalize().succ())
 
         if isinstance(e, Var):
-            decl = ctx.get(e.index)     # raises a structured IndexError
-            return decl.type
+            # A de Bruijn index past the end of the context is a free
+            # variable: an ill-scoped term, rejected as a kernel error rather
+            # than surfacing LocalContext.get's IndexError as a crash.
+            if e.index < 0 or e.index >= len(ctx):
+                raise KernelError(
+                    "free variable Var(%d) outside the local context "
+                    "(%d entries)" % (e.index, len(ctx)),
+                    kind="scope", expr=e, context=ctx)
+            return ctx.get(e.index).type
 
         if isinstance(e, Const):
             return self._const_type(e)

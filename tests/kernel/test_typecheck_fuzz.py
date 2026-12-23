@@ -202,10 +202,10 @@ def _run_fuzz(env, seed=SEED, per_decl=MUTANTS_PER_DECL):
             mutant, description = _mutate(decl.value, rng, const_names)
             try:
                 tc.check_proof(mutant, decl.type)
-            except (KernelError, IndexError):
-                # KernelError is a kernel rejection; IndexError is the
-                # documented structured error for a Var index outside the
-                # local context.
+            except KernelError:
+                # A kernel rejection, including a de Bruijn index outside the
+                # local context (tests/kernel/test_free_vars.py): a mutation
+                # must never surface as a bare Python exception.
                 stats["rejected"] += 1
                 continue
             if tc.is_def_eq(mutant, decl.value):

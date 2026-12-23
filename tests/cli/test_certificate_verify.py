@@ -76,6 +76,20 @@ def test_certificate_verify_rejects_a_changed_term(certificate, tmp_path,
     assert "kernel rejected the proof term" in out
 
 
+def test_certificate_verify_rejects_a_free_variable(certificate, tmp_path,
+                                                    capsys):
+    """A term with a de Bruijn index past the context is a kernel rejection,
+    reported like any other - not a traceback."""
+    path = _tampered(certificate, tmp_path, proof_term="#0")
+    assert main(["certificate-verify", str(path)]) == 1
+    captured = capsys.readouterr()
+    assert "result: REJECTED" in captured.out
+    assert "kernel rejected the proof term: " \
+           "free variable Var(0) outside the local context (0 entries)" \
+           in captured.out
+    assert "Traceback" not in captured.out + captured.err
+
+
 def test_certificate_verify_rejects_a_changed_footprint(certificate, tmp_path,
                                                          capsys):
     """A recorded axiom the kernel does not compute is rejected."""

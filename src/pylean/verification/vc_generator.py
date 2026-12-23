@@ -693,15 +693,12 @@ class VerificationReport:
 # the obligation order
 # ---------------------------------------------------------------------------
 
-# The order a report lists its obligations in, by base kind.  It is part of the
-# output, so it is written down once: a diagnostic that explains why the rest
-# may be missing comes first, then a loop's obligations in the order a reader
-# checks them (the invariant holds on entry, the body preserves it, the variant
-# decreases, the exit establishes the postcondition), then the safety
-# obligations, and the postcondition last as the summary of the function.
-#
-# A kind not listed here sorts after every listed one, in generation order.
-OBLIGATION_KIND_ORDER = [
+# Every base kind of obligation the verifier can produce, as _kind_base()
+# spells it: the kind without its source-line attribution or reason.  It is the
+# list docs/DESIGN.md's obligation table must cover exactly, and
+# tests/verification/test_obligation_kinds.py checks the two against each
+# other, so a new kind cannot land undocumented.
+OBLIGATION_KINDS = [
     "unsupported construct",
     "loop invariant initialization",
     "loop invariant preservation",
@@ -711,6 +708,16 @@ OBLIGATION_KIND_ORDER = [
     "index bounds",
     "postcondition",
 ]
+
+# The order a report lists its obligations in, by base kind.  It is part of the
+# output, so it is written down once: a diagnostic that explains why the rest
+# may be missing comes first, then a loop's obligations in the order a reader
+# checks them (the invariant holds on entry, the body preserves it, the variant
+# decreases, the exit establishes the postcondition), then the safety
+# obligations, and the postcondition last as the summary of the function.
+#
+# A kind not listed here sorts after every listed one, in generation order.
+OBLIGATION_KIND_ORDER = list(OBLIGATION_KINDS)
 
 
 def _kind_base(kind: str) -> str:

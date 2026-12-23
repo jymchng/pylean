@@ -155,3 +155,33 @@ def test_render_matches_the_golden(name, build, source):
     assert text == want, (
         "the rendered report changed.\n--- golden\n%s--- rendered\n%s"
         % (want, text))
+
+
+def test_the_partial_message_names_which_kind_is_partial():
+    """A FAILED obligation and a solver-only one are different kinds of
+    partial, and the message must not describe one as the other."""
+    true = BoolVal(True)
+
+    def report(*statuses):
+        return VerificationReport(
+            function="f",
+            obligations=[Obligation(kind="postcondition", formula=true,
+                                    status=st) for st in statuses])
+
+    failed = report("VERIFIED", "FAILED").render().splitlines()[-1]
+    assert failed == "Result:  PARTIALLY VERIFIED (1 failed)"
+    assert "solver" not in failed
+
+    solver = report("UNVERIFIED (solver)",
+                    "UNVERIFIED (solver)").render().splitlines()[-1]
+    assert solver == ("Result:  PARTIALLY VERIFIED "
+                      "(2 solver-only (not theorems))")
+
+    both = report("UNVERIFIED (solver)", "FAILED").render().splitlines()[-1]
+    assert both == ("Result:  PARTIALLY VERIFIED "
+                    "(1 failed, 1 solver-only (not theorems))")
+
+    # Nothing solver-checked and nothing discharged: not a partial report at
+    # all, so the FAILED wording is the one printed.
+    all_failed = report("FAILED", "FAILED").render().splitlines()[-1]
+    assert all_failed == "Result:  FAILED (obligations remain unresolved)"

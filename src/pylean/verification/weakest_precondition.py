@@ -57,6 +57,7 @@ from pylean.verification.semantics import (
     subst,
     simplify,
     to_string,
+    negate,
 )
 
 Add = _sem.Add
@@ -333,7 +334,10 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         # postcondition alone would check Q without assuming I, reporting a
         # true postcondition as FAILED -- or, if Q were dropped, accepting a
         # loop whose exit state does not satisfy it.
-        exit_wp = simplify(Implies(And(ambient, Not(stmt.cond)), Q))
+        # The guard is a short-circuit expression, so leaving the loop is
+        # `not (a and b)`, pushed to `not a or not b`: the second operand was
+        # never evaluated when the first failed.
+        exit_wp = simplify(Implies(And(ambient, negate(stmt.cond)), Q))
         # The exit after an iteration reads the final SSA names instead: the
         # guard failed *after* the body ran, so `result` is the value the last
         # iteration gave it.  The zero-iteration exit stays checked by the
@@ -343,7 +347,7 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         if after_exit is not None:
             exit_wp = simplify(after_exit)
         obligations.append((_loop_kind("loop exit", stmt), exit_wp))
-        return simplify(And(inv, Implies(Not(stmt.cond), Q)))
+        return simplify(And(inv, Implies(negate(stmt.cond), Q)))
 
     if isinstance(stmt, Assert):
         # wp(assert cond, Q) = cond and (cond -> Q): the condition has to
@@ -499,6 +503,13 @@ def safety_obligations(stmts: List) -> List[Tuple[str, Sym]]:
                 walk(s.then, simplify(And(guard, s.cond)))
                 walk(s.orelse, simplify(And(guard, Not(s.cond))))
             elif isinstance(s, While):
+                # The guard itself can be partial (`i < len(a) and a[i] == 0`),
+                # and Python evaluates it left to right: `_expr_safety` adds
+                # the earlier operand as the guard of the later one. The
+                # invariant holds at every evaluation of it (it is
+                # established before the loop and preserved by the body).
+                _expr_safety(s.cond, simplify(And(guard, s.invariant)),
+                             obligations)
                 walk(s.body, simplify(And(guard, And(s.invariant, s.cond))))
             elif isinstance(s, Assert):
                 pass
@@ -532,7 +543,16 @@ def _expr_safety(e: Sym, guard: Sym, obligations) -> None:
                              And(Le(IntVal(0), e.index),
                                  Lt(e.index, ListLen(e.name)))))))
         _expr_safety(e.index, guard, obligations)
-    elif isinstance(e, (Add, Sub, Mul, Eq, Lt, Le, And, Or)):
+    elif isinstance(e, And):
+        # Python's `and` is short-circuit: the right operand is evaluated
+        # only when the left one is true.
+        _expr_safety(e.left, guard, obligations)
+        _expr_safety(e.right, simplify(And(guard, e.left)), obligations)
+    elif isinstance(e, Or):
+        # ... and `or` only when the left one is false.
+        _expr_safety(e.left, guard, obligations)
+        _expr_safety(e.right, simplify(And(guard, Not(e.left))), obligations)
+    elif isinstance(e, (Add, Sub, Mul, Eq, Lt, Le)):
         _expr_safety(e.left, guard, obligations)
         _expr_safety(e.right, guard, obligations)
     elif isinstance(e, (Neg, Not)):

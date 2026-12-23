@@ -615,6 +615,18 @@ class _BodyTranslator:
         proves it there: a check that fails makes the report FAILED, never
         VERIFIED.  Without an invariant comment the unrolling is still exact
         (it is not an over-approximation), so nothing is required.
+
+        ``break`` and ``continue`` written directly in the body are what the
+        unrolling can model exactly: a ``break`` ends the copy and drops every
+        later one, a ``continue`` drops the rest of the copy and the next one
+        starts, so the exit assert is translated in the scope the last
+        executed copy left - the break's state, not a later copy's.  A
+        ``break``/``continue`` inside a branch of the body would leave the
+        following copies running only on the other path, and the flat
+        statement list has no join to represent both exits; it is refused by
+        name rather than unrolled wrongly.  A nested real loop is left alone:
+        its ``break``/``continue`` belong to it, and the ``While`` rule
+        handles them.
         """
         if not isinstance(s.target, pyast.Name):
             raise ValueError("only a simple name as the `for` target is "
@@ -638,13 +650,50 @@ class _BodyTranslator:
             for inv in self._invariant_exprs(s, inner):
                 out.append(Assert(inv, "loop invariant (iteration %d)"
                                   % number))
+            leave = None
             for stmt in s.body:
                 new_stmts, inner = self.translate_stmt(stmt, inner)
-                out.extend(new_stmts)
+                for translated in new_stmts:
+                    hidden = self._branch_exit(translated)
+                    if hidden is not None:
+                        raise ValueError(
+                            "a `%s` inside a branch of a `for` over a "
+                            "tuple/list literal is not supported"
+                            % type(hidden).__name__.lower())
+                    if isinstance(translated, (Break, Continue)):
+                        leave = translated
+                        break
+                    out.append(translated)
+                if leave is not None:
+                    break
             current = inner
+            if isinstance(leave, Break):
+                break
         for inv in self._invariant_exprs(s, current):
             out.append(Assert(inv, "loop invariant (exit)"))
         return out, current
+
+    def _branch_exit(self, stmt) -> Optional[object]:
+        """A ``break``/``continue`` hidden in a branch of ``stmt``, or None.
+
+        The unrolling only models an exit written directly in the body, so a
+        branch that contains one is refused.  The walk stops at ``While``: a
+        nested real loop owns its own exits, and the ``While`` rule handles
+        them.
+        """
+        if isinstance(stmt, If):
+            return self._branch_exit_in(stmt.then) \
+                or self._branch_exit_in(stmt.orelse)
+        return None
+
+    def _branch_exit_in(self, stmts: List) -> Optional[object]:
+        for stmt in stmts:
+            if isinstance(stmt, (Break, Continue)):
+                return stmt
+            hidden = self._branch_exit(stmt)
+            if hidden is not None:
+                return hidden
+        return None
 
     def _inject_increment(self, stmts: List, counter: str) -> List:
         """Rewrite every `continue` that belongs to this loop into

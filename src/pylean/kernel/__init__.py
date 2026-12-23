@@ -25,7 +25,8 @@ from pylean.kernel.environment import (
 )
 from pylean.kernel.reduction import Reducer, ReductionError, DEFAULT_FUEL
 from pylean.kernel.conversion import Converter
-from pylean.kernel.typecheck import TypeChecker, KernelError
+from pylean.kernel.errors import KernelError
+from pylean.kernel.typecheck import TypeChecker
 from pylean.kernel.inductives import (
     declare_inductive, declare_empty, PositiveOccurrenceError,
 )

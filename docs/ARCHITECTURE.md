@@ -87,6 +87,13 @@ mutant to be either rejected by the kernel or definitionally equal to the
 original. A mutant the kernel accepts without being definitionally equal to
 the original fails the test and is printed.
 
+Reduction is fuel-bounded: `Reducer` takes a step budget
+(`DEFAULT_FUEL = 200_000`, far above what the standard-library proofs
+need) and every beta/delta/zeta/iota step spends one unit. Exhaustion
+raises `ReductionError`, a `KernelError` of kind `reduction` that names the
+term being reduced and the budget, so a definition that unfolds forever
+(`a := a`) is a bounded, typed failure instead of a hang.
+
 The trust argument and the specific checks are described in
 [trusted_computing_base.md](trusted_computing_base.md); the type rules are
 in [type_theory.md](type_theory.md).
@@ -235,7 +242,7 @@ dispatch.
 
 | Failure | Behaviour |
 | --- | --- |
-| Reduction fuel exhausted | `ReductionError` |
+| Reduction fuel exhausted | `ReductionError`, a `KernelError` naming the term and the budget |
 | Conversion budget exhausted | reported "not equal" |
 | Unassigned metavariable in a proof term | `KernelError` (kind `meta`) |
 | Tactic bug / impossible goal | `TacticError`, or a kernel rejection |

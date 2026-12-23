@@ -266,6 +266,17 @@ keeps the `UNVERIFIED (solver: <backend>)` status with the backend that
 answered and the reason the answer is not a proof. The default
 `verify_program` keeps the kernel-only `default_discharger`.
 
+The SMT encoding (`discharge.smt_of`) and the symbolic semantics are two
+implementations of one meaning, so they are cross-checked against each other:
+`tests/verification/test_smt_crosscheck.py` generates seeded, closed goals
+over every operator both sides model, evaluates each with the semantics and
+decides the encoded SMT-LIB with sympy (the module is skipped when sympy is
+not installed). A term the semantics evaluates to `n` must be satisfiable
+when asserted equal to `n`, a false equality must be unsat, and each
+connective's encoding must be satisfiable exactly when the goal evaluates
+true. A disagreement is either an encoding bug or a documented gap in the
+test - never a silent skip.
+
 ## Why Python?
 
 PyLean is written in Python because the target audience is people who

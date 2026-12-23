@@ -2,6 +2,9 @@
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+# tests/helpers is shared by tests in several directories (kernel, cli), so the
+# repository root goes on the path too and they import it as `tests.helpers`.
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import pytest
 from pylean.stdlib import build_stdlib

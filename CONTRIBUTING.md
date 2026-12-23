@@ -69,6 +69,20 @@ directly); the rest of the suite passes. Install it with
 CI runs the suite on Python 3.12 and 3.13 (see
 `.github/workflows/ci.yml`).
 
+### The standard-library census
+
+A few tests read the shape of the standard library - the printer round-trip
+covers every declaration and term, the fuzz sweep mutates the theorem proof
+terms, and the CLI's `search` counts its matches. Those numbers are **floors**
+in one place, `tests/helpers/census.py`, not exact counts inside each test:
+adding a theorem keeps every test green without an edit, and removing one
+drops below a floor and fails. Raise a floor (with the measured value) when a
+landing really grows the library:
+
+```bash
+PYTHONPATH=src python -c "from tests.helpers.census import report; report()"
+```
+
 ## Style
 
 - Follow the surrounding code: PEP 8, 4-space indentation, 79-column

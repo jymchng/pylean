@@ -146,8 +146,9 @@ def _obligation_payload(o) -> dict:
     }
 
 
-def _expand_paths(paths: List[str]) -> List[str]:
-    """Expand each path: a directory becomes its sorted, recursive ``*.py``.
+def _expand_paths(paths: List[str], suffix: str = ".py") -> List[str]:
+    """Expand each path: a directory becomes its sorted, recursive files with
+    ``suffix`` (``*.py`` for modules, ``*.json`` for certificate documents).
 
     A path that is not a directory is kept as given, so a missing file is
     reported by the loader (a clear error) rather than silently dropped.
@@ -161,9 +162,9 @@ def _expand_paths(paths: List[str]) -> List[str]:
         found = sorted(
             os.path.join(dirpath, name)
             for dirpath, _dirnames, filenames in os.walk(path)
-            for name in filenames if name.endswith(".py"))
+            for name in filenames if name.endswith(suffix))
         if not found:
-            raise ValueError("no .py files under " + path)
+            raise ValueError("no " + suffix + " files under " + path)
         expanded.extend(found)
     return expanded
 
@@ -800,24 +801,18 @@ def cmd_version(args) -> int:
     return 0
 
 
-def cmd_certificate_verify(args) -> int:
-    """Re-validate a serialised proof certificate with the kernel.
+def _certificate_one(path: str, as_json: bool, statement: str,
+                     show_path: bool) -> int:
+    """Re-validate one certificate document; 0 verified, 1 rejected.
 
-    The document is read and parsed first (a malformed one never reaches
-    the kernel), then handed to ``check_certificate`` against a fresh
-    standard library.  Any rejection is exit 1: a certificate is either
-    independently verified or it is not.
-
-    With ``--emit NAME`` the command does the opposite: it builds the
-    certificate of the standard library's declaration ``NAME`` and prints it
-    in the same schema, so the verifier can be run on it unchanged.
+    The document is read and parsed first (a malformed one never reaches the
+    kernel), then handed to ``check_certificate`` against a fresh standard
+    library.  A rejection is 1: a certificate is either independently
+    verified or it is not.
     """
     from pylean.api import reset_environment
     from pylean.cli.certificate import CertificateError, load_certificate
-    from pylean.kernel.certificates import check_certificate, make_certificate
-
-    as_json = getattr(args, "json", False)
-    path = args.file
+    from pylean.kernel.certificates import check_certificate
 
     def fail(message: str, name=None, axioms=None, kernel_version=None):
         payload = {
@@ -834,26 +829,8 @@ def cmd_certificate_verify(args) -> int:
             print("CERTIFICATE ERROR: " + message, file=sys.stderr)
         return 1
 
-    emit = getattr(args, "emit", None)
-    if emit:
-        # The producing half: the document a certificate is, written by the
-        # same schema the reader below consumes, so `--emit X > c.json` can be
-        # fed back unchanged.  `--json` is ignored here - the document is JSON.
-        env = reset_environment()
-        decl = env.find(emit)
-        if decl is None:
-            return fail("unknown declaration: " + emit)
-        value = getattr(decl, "value", None)
-        if value is None:
-            return fail("declaration %s has no proof term to certify" % emit)
-        try:
-            cert = make_certificate(env, emit, decl.type, value)
-        except KernelError as e:
-            return fail("the kernel rejected %s's declaration: %s"
-                        % (emit, e.message))
-        print(json.dumps(cert.to_dict(), indent=2))
-        return 0
-
+    if show_path and not as_json:
+        print("== " + path)
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
@@ -865,7 +842,7 @@ def cmd_certificate_verify(args) -> int:
         return fail(str(e))
 
     env = reset_environment()
-    if args.statement:
+    if statement:
         # The certificate says what it proves, but nothing said it is the
         # theorem the caller asked for: a valid certificate for a *different*
         # statement passes check_certificate. `--statement NAME` compares the
@@ -874,15 +851,15 @@ def cmd_certificate_verify(args) -> int:
         # statement was rebuilt from text (binder names and unfolding may
         # differ while the proposition does not).
         from pylean.kernel import Converter
-        decl = env.find(args.statement)
+        decl = env.find(statement)
         if decl is None:
-            return fail("unknown declaration: " + args.statement,
+            return fail("unknown declaration: " + statement,
                         cert.name, cert.axioms, cert.kernel_version)
         if not Converter(env).is_def_eq(cert.statement, decl.type):
             return fail(
                 "statement mismatch: the certificate proves %s, but %s is "
                 "declared as %s" % (cert.statement.to_string(),
-                                    args.statement, decl.type.to_string()),
+                                    statement, decl.type.to_string()),
                 cert.name, cert.axioms, cert.kernel_version)
     report = check_certificate(env, cert)
     payload = {
@@ -905,6 +882,88 @@ def cmd_certificate_verify(args) -> int:
         else:
             print("  result: REJECTED: " + report.message)
     return 0 if report.ok else 1
+
+
+def _certificate_emit(name: str, as_json: bool) -> int:
+    """The producing half: NAME's certificate in the reader's schema."""
+    from pylean.api import reset_environment
+    from pylean.kernel.certificates import make_certificate
+
+    def fail(message: str):
+        payload = {
+            "file": None,
+            "ok": False,
+            "name": None,
+            "axioms": [],
+            "kernel_version": None,
+            "error": message,
+        }
+        if as_json:
+            _emit_json(payload)
+        else:
+            print("CERTIFICATE ERROR: " + message, file=sys.stderr)
+        return 1
+
+    env = reset_environment()
+    decl = env.find(name)
+    if decl is None:
+        return fail("unknown declaration: " + name)
+    value = getattr(decl, "value", None)
+    if value is None:
+        return fail("declaration %s has no proof term to certify" % name)
+    try:
+        cert = make_certificate(env, name, decl.type, value)
+    except KernelError as e:
+        return fail("the kernel rejected %s's declaration: %s"
+                    % (name, e.message))
+    print(json.dumps(cert.to_dict(), indent=2))
+    return 0
+
+
+def cmd_certificate_verify(args) -> int:
+    """Re-validate serialised proof certificates with the kernel.
+
+    Every file argument is processed - several files, or a directory expanded
+    recursively to its sorted ``*.json`` - and every document is attempted
+    even after one is rejected, so the exit status (1 when any was rejected)
+    covers the whole invocation.  A batch run ends with one summary line on
+    standard error, like ``check``'s, which keeps ``--json``'s documents on
+    standard output machine-readable.
+
+    With ``--emit NAME`` the command does the opposite: it builds the
+    certificate of the standard library's declaration ``NAME`` and prints it
+    in the same schema, so the verifier can be run on it unchanged.  ``--emit``
+    is one document, so it takes no certificate files.
+    """
+    as_json = getattr(args, "json", False)
+    emit = getattr(args, "emit", None)
+    files = list(getattr(args, "file", []) or [])
+    if emit:
+        if files:
+            print("usage: --emit NAME writes one certificate and takes no "
+                  "certificate files", file=sys.stderr)
+            return 2
+        return _certificate_emit(emit, as_json)
+
+    try:
+        paths = _expand_paths(files, ".json")
+    except ValueError as e:
+        print("ERROR: " + str(e), file=sys.stderr)
+        return 1
+    batch = _is_batch(files, paths)
+    show_path = len(paths) > 1
+    verified = 0
+    rejected = 0
+    for path in paths:
+        if _certificate_one(path, as_json, getattr(args, "statement", None),
+                            show_path) == 0:
+            verified += 1
+        else:
+            rejected += 1
+    if batch:
+        print("SUMMARY: %d certificate(s): %d verified, %d rejected"
+              % (len(paths), verified, rejected), file=sys.stderr)
+    return 1 if rejected > 0 else 0
 
 
 def _positive_seconds(text: str) -> float:
@@ -988,8 +1047,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="re-validate a serialised proof certificate, "
                             "or write one")
     source = p.add_mutually_exclusive_group(required=True)
-    source.add_argument("file", nargs="?",
-                        help="the certificate document to re-validate")
+    source.add_argument("file", nargs="*", metavar="FILE",
+                        help="certificate documents to re-validate, or a "
+                             "directory to expand recursively")
     source.add_argument("--emit", metavar="NAME",
                         help="write the certificate of NAME as JSON instead "
                              "of reading one")

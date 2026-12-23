@@ -736,7 +736,7 @@ an unresolved obligation. The exit status is the same table for both commands an
 both modes: 0 only for `VERIFIED`, 1 for `PARTIALLY VERIFIED`, `FAILED`, a
 load error or a function the verifier cannot analyse.
 
-## `pylean certificate-verify [FILE | --emit NAME] [--statement NAME] [--json]`
+## `pylean certificate-verify [FILE ... | --emit NAME] [--statement NAME] [--json]`
 
 Re-validates a serialised proof certificate with the kernel. `FILE` is a
 JSON document in the shape `ProofCertificate.to_dict()` produces
@@ -851,6 +851,47 @@ certificate: add_zero
   axioms: none
   result: VERIFIED
 ```
+
+`FILE` may be several documents, or a directory, which is expanded
+recursively to its sorted `*.json` files -- the same expansion `check` uses
+for `*.py`. Every document is processed even when one is rejected, each is
+prefixed by a `== path` header, and the exit status is 1 when any was
+rejected. A batch run ends with a summary line on standard error, so
+`--json`'s documents on standard output stay machine-readable:
+
+```bash
+pylean certificate-verify c1.json c2.json
+```
+
+```
+SUMMARY: 2 certificate(s): 2 verified, 0 rejected
+== c1.json
+certificate: add_zero
+  kernel version: pylean-kernel-1
+  axioms: none
+  result: VERIFIED
+== c2.json
+...
+```
+
+```bash
+pylean certificate-verify certs/
+```
+
+```
+CERTIFICATE ERROR: the certificate has no 'schema' field: ...
+SUMMARY: 2 certificate(s): 1 verified, 1 rejected
+== certs/bad.json
+== certs/c1.json
+certificate: add_zero
+  kernel version: pylean-kernel-1
+  axioms: none
+  result: VERIFIED
+```
+
+`--emit NAME` writes one document, so it takes no certificate files: naming
+both is a usage error. With `--json`, several documents print one JSON
+object each, in the same order as the text.
 
 ```bash
 pylean certificate-verify certificate.json --statement add_zero

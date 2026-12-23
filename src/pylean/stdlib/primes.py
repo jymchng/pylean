@@ -1395,6 +1395,626 @@ def _declare_prime_basics(env: Environment, b: TermBuilder) -> None:
     b.add_theorem("fact_gt_one", to_de_brujin(ty, []),
                   to_de_brujin(val, []))
 
+# -- bounded search, decidable divisibility and strong induction --------------
+def _declare_search(env: Environment, b: TermBuilder) -> None:
+    # bounded_search :
+    #   forall P, (forall k, P k \/ Not (P k)) ->
+    #     forall bound,
+    #       (Exists k, k <= bound /\ P k) \/ (forall k, k <= bound -> Not (P k))
+    ty = npi(
+        "P", npi("k", Nat, NProp),
+        nimp(npi("k", Nat,
+                 _or(napp(nvar("P"), nvar("k")),
+                    _not(napp(nvar("P"), nvar("k"))))),
+             npi("bound", Nat,
+                 _or(_exists(nlam("k", Nat,
+                                  _and(_le(nvar("k"), nvar("bound")),
+                                       napp(nvar("P"), nvar("k"))))),
+                     npi("k", Nat,
+                         nimp(_le(nvar("k"), nvar("bound")),
+                              _not(napp(nvar("P"), nvar("k")))))))))
+    pred0 = nlam("k", Nat, _and(_le(nvar("k"), Zero),
+                               napp(nvar("P"), nvar("k"))))
+    pred_b = nlam("k", Nat, _and(_le(nvar("k"), nvar("bound")),
+                                napp(nvar("P"), nvar("k"))))
+    pred_s = nlam("k", Nat,
+                  _and(_le(nvar("k"), _succ(nvar("bound"))),
+                       napp(nvar("P"), nvar("k"))))
+    goal0 = _or(_exists(pred0),
+                npi("k", Nat,
+                    nimp(_le(nvar("k"), Zero),
+                         _not(napp(nvar("P"), nvar("k"))))))
+    goals = _or(_exists(pred_s),
+                npi("k", Nat,
+                    nimp(_le(nvar("k"), _succ(nvar("bound"))),
+                         _not(napp(nvar("P"), nvar("k"))))))
+    motive = nlam(
+        "bound", Nat,
+        _or(_exists(nlam("k", Nat,
+                         _and(_le(nvar("k"), nvar("bound")),
+                              napp(nvar("P"), nvar("k"))))),
+            npi("k", Nat,
+                nimp(_le(nvar("k"), nvar("bound")),
+                     _not(napp(nvar("P"), nvar("k")))))))
+    neg0_goal = npi("k", Nat,
+                    nimp(_le(nvar("k"), Zero),
+                         _not(napp(nvar("P"), nvar("k")))))
+    negs_goal = npi("k", Nat,
+                    nimp(_le(nvar("k"), _succ(nvar("bound"))),
+                         _not(napp(nvar("P"), nvar("k")))))
+    pos0 = _or_inl(
+        _exists(pred0), neg0_goal,
+        _exists_intro(
+            pred0, Zero,
+            _and_intro(_le(Zero, Zero), napp(nvar("P"), Zero),
+                       napp(nconst("le_refl"), Zero), nvar("h"))))
+    neg0 = _or_inr(
+        _exists(pred0), neg0_goal,
+        nlam("k", Nat, nlam(
+            "hk", _le(nvar("k"), Zero),
+            _subst(nlam("x", Nat, _not(napp(nvar("P"), nvar("x")))),
+                   Zero, nvar("k"),
+                   _sym(nvar("k"), Zero,
+                        napp(nconst("le_zero"), nvar("k"), nvar("hk"))),
+                   nvar("hn")))))
+    case_zero = _or_elim(
+        napp(nvar("P"), Zero), _not(napp(nvar("P"), Zero)), goal0,
+        nlam("h", napp(nvar("P"), Zero), pos0),
+        nlam("hn", _not(napp(nvar("P"), Zero)), neg0),
+        napp(nvar("dec"), Zero))
+    pos_s = nlam(
+        "he", _exists(pred_b),
+        _exists_elim(
+            pred_b, goals,
+            _or_inl(
+                _exists(pred_s), negs_goal,
+                _exists_intro(
+                    pred_s, nvar("__w"),
+                    _and_intro(
+                        _le(nvar("__w"), _succ(nvar("bound"))),
+                        napp(nvar("P"), nvar("__w")),
+                        napp(nconst("le_step"), nvar("__w"), nvar("bound"),
+                             _and_left(_le(nvar("__w"), nvar("bound")),
+                                       napp(nvar("P"), nvar("__w")),
+                                       nvar("__hw"))),
+                        _and_right(_le(nvar("__w"), nvar("bound")),
+                                   napp(nvar("P"), nvar("__w")),
+                                   nvar("__hw"))))),
+            nvar("he")))
+    pos_n = _or_inl(
+        _exists(pred_s), negs_goal,
+        _exists_intro(
+            pred_s, _succ(nvar("bound")),
+            _and_intro(
+                _le(_succ(nvar("bound")), _succ(nvar("bound"))),
+                napp(nvar("P"), _succ(nvar("bound"))),
+                napp(nconst("le_refl"), _succ(nvar("bound"))),
+                nvar("h"))))
+    neg_n = _or_inr(
+        _exists(pred_s), negs_goal,
+        nlam(
+            "k", Nat, nlam(
+                "hk", _le(nvar("k"), _succ(nvar("bound"))),
+                _or_elim(
+                    _le(nvar("k"), nvar("bound")),
+                    _eq(nvar("k"), _succ(nvar("bound"))),
+                    _not(napp(nvar("P"), nvar("k"))),
+                    nlam("hkb", _le(nvar("k"), nvar("bound")),
+                         napp(napp(nvar("hf"), nvar("k")), nvar("hkb"))),
+                    nlam("hkeq", _eq(nvar("k"), _succ(nvar("bound"))),
+                         _subst(
+                             nlam("x", Nat,
+                                  _not(napp(nvar("P"), nvar("x")))),
+                             _succ(nvar("bound")), nvar("k"),
+                             _sym(nvar("k"), _succ(nvar("bound")),
+                                  nvar("hkeq")),
+                             nvar("hn"))),
+                    napp(napp(nconst("le_succ_cases"), nvar("k")),
+                         nvar("bound"), nvar("hk"))))))
+    case_succ = nlam(
+        "bound", Nat, nlam(
+            "ih", napp(motive, nvar("bound")),
+            _or_elim(
+                _exists(pred_b),
+                npi("k", Nat,
+                    nimp(_le(nvar("k"), nvar("bound")),
+                         _not(napp(nvar("P"), nvar("k"))))),
+                goals, pos_s,
+                nlam("hf",
+                     npi("k", Nat,
+                         nimp(_le(nvar("k"), nvar("bound")),
+                              _not(napp(nvar("P"), nvar("k"))))),
+                     _or_elim(
+                         napp(nvar("P"), _succ(nvar("bound"))),
+                         _not(napp(nvar("P"), _succ(nvar("bound")))),
+                         goals,
+                         nlam("h", napp(nvar("P"), _succ(nvar("bound"))),
+                              pos_n),
+                         nlam("hn",
+                              _not(napp(nvar("P"), _succ(nvar("bound")))),
+                              neg_n),
+                         napp(nvar("dec"), _succ(nvar("bound"))))),
+                nvar("ih"))))
+    aux = nlam(
+        "bound", Nat,
+        _nat_rec(motive, case_zero, case_succ, nvar("bound")))
+    val = nlam(
+        "P", npi("k", Nat, NProp), nlam(
+            "dec", npi("k", Nat,
+                       _or(napp(nvar("P"), nvar("k")),
+                           _not(napp(nvar("P"), nvar("k"))))),
+            nlam("bound", Nat, napp(aux, nvar("bound")))))
+    b.add_theorem("bounded_search", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+
+def _declare_dvd_dec(env: Environment, b: TermBuilder) -> None:
+    # dvd_dec : forall a b, Or (a | b) (Not (a | b))
+    ty = npi("a", Nat, npi("b", Nat,
+         _or(_dvd(nvar("a"), nvar("b")),
+             _not(_dvd(nvar("a"), nvar("b"))))))
+    motive = nlam(
+        "a", Nat,
+        _or(_dvd(nvar("a"), nvar("b")),
+            _not(_dvd(nvar("a"), nvar("b")))))
+    # a = 0 : 0 | b iff b = 0
+    hb0 = nlam(
+        "hb0", _eq(nvar("b"), Zero),
+        _or_inl(
+            _dvd(Zero, nvar("b")), _not(_dvd(Zero, nvar("b"))),
+            _exists_intro(
+                nlam("k", Nat, _eq(nvar("b"), _mul(Zero, nvar("k")))),
+                Zero, nvar("hb0"))))
+    hbn = nlam(
+        "hbn", _not(_eq(nvar("b"), Zero)),
+        _or_inr(
+            _dvd(Zero, nvar("b")), _not(_dvd(Zero, nvar("b"))),
+            nlam("hd", _dvd(Zero, nvar("b")),
+                 napp(nvar("hbn"),
+                      napp(nconst("zero_dvd"), nvar("b"), nvar("hd"))))))
+    case_zero = _or_elim(
+        _eq(nvar("b"), Zero), _not(_eq(nvar("b"), Zero)),
+        _or(_dvd(Zero, nvar("b")), _not(_dvd(Zero, nvar("b")))),
+        hb0, hbn, napp(napp(nconst("eq_dec"), nvar("b")), Zero))
+    # a = succ a' : search k <= b for b = succ a' * k
+    pred_s = nlam("k", Nat,
+                  _eq(nvar("b"), _mul(_succ(nvar("a")), nvar("k"))))
+    dec_s = nlam(
+        "k", Nat,
+        napp(napp(nconst("eq_dec"), nvar("b")),
+             _mul(_succ(nvar("a")), nvar("k"))))
+    search = napp(napp(napp(nconst("bounded_search"), pred_s), dec_s),
+                  nvar("b"))
+    bounded_pred_s = nlam("k", Nat, _and(_le(nvar("k"), nvar("b")),
+                                        napp(pred_s, nvar("k"))))
+    pos = nlam(
+        "he", _exists(bounded_pred_s),
+        _exists_elim(
+            bounded_pred_s,
+            _or(_dvd(_succ(nvar("a")), nvar("b")),
+                _not(_dvd(_succ(nvar("a")), nvar("b")))),
+            _or_inl(
+                _dvd(_succ(nvar("a")), nvar("b")),
+                _not(_dvd(_succ(nvar("a")), nvar("b"))),
+                _exists_intro(
+                    nlam("k", Nat,
+                         _eq(nvar("b"),
+                             _mul(_succ(nvar("a")), nvar("k")))),
+                    nvar("__w"),
+                    _and_right(_le(nvar("__w"), nvar("b")),
+                               _eq(nvar("b"),
+                                   _mul(_succ(nvar("a")), nvar("__w"))),
+                               nvar("__hw")))),
+            nvar("he")))
+    le_w_mul = _subst(
+        nlam("x", Nat, _le(nvar("__w"), nvar("x"))),
+        _add(_mul(nvar("a"), nvar("__w")), nvar("__w")),
+        _mul(_succ(nvar("a")), nvar("__w")),
+        _sym(_mul(_succ(nvar("a")), nvar("__w")),
+             _add(_mul(nvar("a"), nvar("__w")), nvar("__w")),
+             napp(nconst("succ_mul"), nvar("a"), nvar("__w"))),
+        napp(nconst("le_add_left"), _mul(nvar("a"), nvar("__w")),
+             nvar("__w")))
+    le_w_b = _subst(
+        nlam("x", Nat, _le(nvar("__w"), nvar("x"))),
+        _mul(_succ(nvar("a")), nvar("__w")), nvar("b"),
+        _sym(nvar("b"), _mul(_succ(nvar("a")), nvar("__w")),
+             nvar("__hw")),
+        le_w_mul)
+    neg = nlam(
+        "hf", npi("k", Nat,
+                  nimp(_le(nvar("k"), nvar("b")),
+                       _not(_eq(nvar("b"),
+                                _mul(_succ(nvar("a")), nvar("k")))))),
+        _or_inr(
+            _dvd(_succ(nvar("a")), nvar("b")),
+            _not(_dvd(_succ(nvar("a")), nvar("b"))),
+            nlam(
+                "hd", _dvd(_succ(nvar("a")), nvar("b")),
+                _exists_elim(
+                    nlam("k", Nat,
+                         _eq(nvar("b"),
+                             _mul(_succ(nvar("a")), nvar("k")))),
+                    FalseC,
+                    napp(napp(nvar("hf"), nvar("__w")), le_w_b,
+                         nvar("__hw")),
+                    nvar("hd")))))
+    case_succ = nlam(
+        "a", Nat, nlam(
+            "ih", napp(motive, nvar("a")),
+            _or_elim(
+                _exists(bounded_pred_s),
+                npi("k", Nat,
+                    nimp(_le(nvar("k"), nvar("b")),
+                         _not(_eq(nvar("b"),
+                                  _mul(_succ(nvar("a")), nvar("k")))))),
+                _or(_dvd(_succ(nvar("a")), nvar("b")),
+                    _not(_dvd(_succ(nvar("a")), nvar("b")))),
+                pos, neg, search)))
+    val = nlam("a", Nat, nlam(
+        "b", Nat, _nat_rec(motive, case_zero, case_succ, nvar("a"))))
+    b.add_theorem("dvd_dec", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+
+def _declare_strong_ind(env: Environment, b: TermBuilder) -> None:
+    # strong_ind : forall P, (forall n, (forall m, m < n -> P m) -> P n)
+    #                        -> forall n, P n
+    ty = npi(
+        "P", npi("k", Nat, NProp),
+        nimp(npi("n", Nat,
+                 nimp(npi("m", Nat,
+                          nimp(_lt(nvar("m"), nvar("n")),
+                               napp(nvar("P"), nvar("m")))),
+                      napp(nvar("P"), nvar("n")))),
+             npi("n", Nat, napp(nvar("P"), nvar("n")))))
+    motive = nlam(
+        "n", Nat,
+        npi("m", Nat,
+            nimp(_le(nvar("m"), nvar("n")),
+                 napp(nvar("P"), nvar("m")))))
+    p0 = napp(
+        nvar("H"), Zero,
+        nlam("j", Nat, nlam(
+            "hj", _lt(nvar("j"), Zero),
+            _false_elim(
+                napp(nvar("P"), nvar("j")),
+                napp(nconst("succ_ne_zero"), nvar("j"),
+                     napp(nconst("le_zero"), _succ(nvar("j")),
+                          nvar("hj")))))))
+    case_zero = nlam(
+        "m", Nat, nlam(
+            "hm", _le(nvar("m"), Zero),
+            _subst(nvar("P"), Zero, nvar("m"),
+                   _sym(nvar("m"), Zero,
+                        napp(nconst("le_zero"), nvar("m"), nvar("hm"))),
+                   p0)))
+    p_succ = napp(
+        nvar("H"), _succ(nvar("k")),
+        nlam("j", Nat, nlam(
+            "hj", _lt(nvar("j"), _succ(nvar("k"))),
+            napp(napp(nvar("ih"), nvar("j")),
+                 napp(nconst("le_succ_succ"), nvar("j"), nvar("k"),
+                      nvar("hj"))))))
+    case_succ = nlam(
+        "k", Nat, nlam(
+            "ih", napp(motive, nvar("k")),
+            nlam(
+                "m", Nat, nlam(
+                    "hm", _le(nvar("m"), _succ(nvar("k"))),
+                    _or_elim(
+                        _le(nvar("m"), nvar("k")),
+                        _eq(nvar("m"), _succ(nvar("k"))),
+                        napp(nvar("P"), nvar("m")),
+                        nlam("hle", _le(nvar("m"), nvar("k")),
+                             napp(napp(nvar("ih"), nvar("m")), nvar("hle"))),
+                        nlam("heq", _eq(nvar("m"), _succ(nvar("k"))),
+                             _subst(nvar("P"), _succ(nvar("k")), nvar("m"),
+                                    _sym(nvar("m"), _succ(nvar("k")),
+                                         nvar("heq")),
+                                    p_succ)),
+                        napp(napp(nconst("le_succ_cases"), nvar("m")),
+                             nvar("k"), nvar("hm")))))))
+    aux = nlam(
+        "n", Nat, _nat_rec(motive, case_zero, case_succ, nvar("n")))
+    val = nlam(
+        "P", npi("k", Nat, NProp), nlam(
+            "H", npi("n", Nat,
+                     nimp(npi("m", Nat,
+                              nimp(_lt(nvar("m"), nvar("n")),
+                                   napp(nvar("P"), nvar("m")))),
+                          napp(nvar("P"), nvar("n")))),
+            nlam("n", Nat,
+                 napp(napp(aux, nvar("n")), nvar("n"),
+                      napp(nconst("le_refl"), nvar("n"))))))
+    b.add_theorem("strong_ind", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+
+def _declare_decidable(env: Environment, b: TermBuilder) -> None:
+    # le_dec : forall a b, Or (a <= b) (Not (a <= b))
+    ty = npi("a", Nat, npi("b", Nat,
+         _or(_le(nvar("a"), nvar("b")),
+             _not(_le(nvar("a"), nvar("b"))))))
+    neg = nlam(
+        "hle", _le(nvar("a"), nvar("b")),
+        napp(nconst("not_succ_le_self"), nvar("b"),
+             napp(napp(napp(napp(nconst("le_trans"), _succ(nvar("b"))),
+                           nvar("a")), nvar("b")),
+                  nvar("hge"), nvar("hle"))))
+    val = nlam(
+        "a", Nat, nlam(
+            "b", Nat,
+            _or_elim(
+                _le(nvar("a"), nvar("b")),
+                _le(_succ(nvar("b")), nvar("a")),
+                _or(_le(nvar("a"), nvar("b")),
+                    _not(_le(nvar("a"), nvar("b")))),
+                nlam("h", _le(nvar("a"), nvar("b")),
+                     _or_inl(_le(nvar("a"), nvar("b")),
+                             _not(_le(nvar("a"), nvar("b"))), nvar("h"))),
+                nlam("hge", _le(_succ(nvar("b")), nvar("a")),
+                     _or_inr(_le(nvar("a"), nvar("b")),
+                             _not(_le(nvar("a"), nvar("b"))),
+                             neg)),
+                napp(napp(nconst("le_total"), nvar("a")), nvar("b")))))
+    b.add_theorem("le_dec", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+    # lt_dec : forall a b, Or (Lt a b) (Not (Lt a b))
+    ty = npi("a", Nat, npi("b", Nat,
+         _or(_lt(nvar("a"), nvar("b")),
+             _not(_lt(nvar("a"), nvar("b"))))))
+    val = nlam("a", Nat, nlam(
+        "b", Nat, napp(napp(nconst("le_dec"), _succ(nvar("a"))), nvar("b"))))
+    b.add_theorem("lt_dec", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+    # dec_not : forall A, Or A (Not A) -> Or (Not A) (Not (Not A))
+    ty = npi("A", NProp,
+             nimp(_or(nvar("A"), _not(nvar("A"))),
+                  _or(_not(nvar("A")), _not(_not(nvar("A"))))))
+    val = nlam(
+        "A", NProp, nlam(
+            "h", _or(nvar("A"), _not(nvar("A"))),
+            _or_elim(
+                nvar("A"), _not(nvar("A")),
+                _or(_not(nvar("A")), _not(_not(nvar("A")))),
+                nlam("ha", nvar("A"),
+                     _or_inr(_not(nvar("A")), _not(_not(nvar("A"))),
+                             nlam("hna", _not(nvar("A")),
+                                  napp(nvar("hna"), nvar("ha"))))),
+                nlam("hna", _not(nvar("A")),
+                     _or_inl(_not(nvar("A")), _not(_not(nvar("A"))),
+                             nvar("hna"))),
+                nvar("h"))))
+    b.add_theorem("dec_not", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+    # dec_and : forall A B, Or A (Not A) -> Or B (Not B)
+    #                    -> Or (A /\ B) (Not (A /\ B))
+    ty = npi("A", NProp, npi("B", NProp,
+         nimp(_or(nvar("A"), _not(nvar("A"))),
+              nimp(_or(nvar("B"), _not(nvar("B"))),
+                   _or(_and(nvar("A"), nvar("B")),
+                       _not(_and(nvar("A"), nvar("B"))))))))
+    inner = _or_elim(
+        nvar("B"), _not(nvar("B")),
+        _or(_and(nvar("A"), nvar("B")),
+            _not(_and(nvar("A"), nvar("B")))),
+        nlam("hb", nvar("B"),
+             _or_inl(_and(nvar("A"), nvar("B")),
+                     _not(_and(nvar("A"), nvar("B"))),
+                     _and_intro(nvar("A"), nvar("B"), nvar("ha"),
+                                nvar("hb")))),
+        nlam("hnb", _not(nvar("B")),
+             _or_inr(_and(nvar("A"), nvar("B")),
+                     _not(_and(nvar("A"), nvar("B"))),
+                     nlam("hab", _and(nvar("A"), nvar("B")),
+                          napp(nvar("hnb"),
+                               _and_right(nvar("A"), nvar("B"),
+                                          nvar("hab")))))),
+        nvar("db"))
+    val = nlam(
+        "A", NProp, nlam(
+            "B", NProp, nlam(
+                "da", _or(nvar("A"), _not(nvar("A"))), nlam(
+                    "db", _or(nvar("B"), _not(nvar("B"))),
+                    _or_elim(
+                        nvar("A"), _not(nvar("A")),
+                        _or(_and(nvar("A"), nvar("B")),
+                            _not(_and(nvar("A"), nvar("B")))),
+                        nlam("ha", nvar("A"), inner),
+                        nlam("hna", _not(nvar("A")),
+                             _or_inr(_and(nvar("A"), nvar("B")),
+                                     _not(_and(nvar("A"), nvar("B"))),
+                                     nlam("hab",
+                                          _and(nvar("A"), nvar("B")),
+                                          napp(nvar("hna"),
+                                               _and_left(nvar("A"),
+                                                         nvar("B"),
+                                                         nvar("hab")))))),
+                        nvar("da"))))))
+    b.add_theorem("dec_and", to_de_brujin(ty, []), to_de_brujin(val, []))
+
+
+def _declare_prime_divisor(env: Environment, b: TermBuilder) -> None:
+    # exists_prime_dvd : forall n, 1 < n -> Exists p, Prime p /\ p | n
+    def has_prime(n):
+        return _exists(
+            nlam("p", Nat, _and(napp(nconst("Prime"), nvar("p")),
+                                _dvd(nvar("p"), n))))
+
+    ty = npi("n", Nat,
+             nimp(_lt(_one(), nvar("n")), has_prime(nvar("n"))))
+    pred = nlam("n", Nat,
+                nimp(_lt(_one(), nvar("n")), has_prime(nvar("n"))))
+    n_ne_zero = nlam(
+        "hn0", _eq(nvar("n"), Zero),
+        napp(nconst("succ_ne_zero"), _one(),
+             napp(nconst("le_zero"), _succ(_one()),
+                  _subst(nlam("x", Nat, _le(_succ(_one()), nvar("x"))),
+                         nvar("n"), Zero, nvar("hn0"), nvar("hn")))))
+    pred_d = nlam("d", Nat,
+                  _and(_lt(_one(), nvar("d")),
+                       _and(_dvd(nvar("d"), nvar("n")),
+                            _not(_eq(nvar("d"), nvar("n"))))))
+    dec_dvd = napp(napp(nconst("dvd_dec"), nvar("d")), nvar("n"))
+    dec_ne = napp(nconst("dec_not"), _eq(nvar("d"), nvar("n")),
+                  napp(napp(nconst("eq_dec"), nvar("d")), nvar("n")))
+    dec_and2 = napp(napp(napp(nconst("dec_and"),
+                             _dvd(nvar("d"), nvar("n"))),
+                        _not(_eq(nvar("d"), nvar("n")))),
+                    dec_dvd, dec_ne)
+    dec_lt = napp(nconst("lt_dec"), _one(), nvar("d"))
+    dec_and1 = napp(napp(napp(nconst("dec_and"), _lt(_one(), nvar("d"))),
+                         _and(_dvd(nvar("d"), nvar("n")),
+                              _not(_eq(nvar("d"), nvar("n"))))),
+                    dec_lt, dec_and2)
+    dec_d = nlam("d", Nat, dec_and1)
+    search = napp(napp(napp(nconst("bounded_search"), pred_d), dec_d),
+                  nvar("n"))
+    bounded = nlam("k", Nat, _and(_le(nvar("k"), nvar("n")),
+                                  napp(pred_d, nvar("k"))))
+    target = has_prime(nvar("n"))
+    prime_target = nlam("p", Nat,
+                        _and(napp(nconst("Prime"), nvar("p")),
+                             _dvd(nvar("p"), nvar("n"))))
+    # -- left branch: d is a proper divisor of n; recurse on d ---------------
+    hw_le = _and_left(_le(nvar("__w"), nvar("n")),
+                      napp(pred_d, nvar("__w")), nvar("__hw"))
+    hw_pred = _and_right(_le(nvar("__w"), nvar("n")),
+                         napp(pred_d, nvar("__w")), nvar("__hw"))
+    hw_lt1 = _and_left(_lt(_one(), nvar("__w")),
+                       _and(_dvd(nvar("__w"), nvar("n")),
+                            _not(_eq(nvar("__w"), nvar("n")))),
+                       hw_pred)
+    hw_and2 = _and_right(_lt(_one(), nvar("__w")),
+                         _and(_dvd(nvar("__w"), nvar("n")),
+                              _not(_eq(nvar("__w"), nvar("n")))),
+                         hw_pred)
+    hw_dvd = _and_left(_dvd(nvar("__w"), nvar("n")),
+                       _not(_eq(nvar("__w"), nvar("n"))), hw_and2)
+    hw_ne = _and_right(_dvd(nvar("__w"), nvar("n")),
+                       _not(_eq(nvar("__w"), nvar("n"))), hw_and2)
+    lt_w_n = napp(napp(napp(nconst("lt_of_le_ne"), nvar("__w")),
+                       nvar("n")), hw_le, hw_ne)
+    from_h = napp(napp(nvar("H"), nvar("__w")), lt_w_n, hw_lt1)
+    hp = _and_left(napp(nconst("Prime"), nvar("__w2")),
+                   _dvd(nvar("__w2"), nvar("__w")), nvar("__hw2"))
+    dvd_p_w = _and_right(napp(nconst("Prime"), nvar("__w2")),
+                         _dvd(nvar("__w2"), nvar("__w")), nvar("__hw2"))
+    dvd_p_n = napp(napp(napp(nconst("dvd_trans"), nvar("__w2")),
+                       nvar("__w")), nvar("n"),
+                   dvd_p_w, hw_dvd)
+    from_d = _exists_intro(
+        prime_target, nvar("__w2"),
+        _and_intro(napp(nconst("Prime"), nvar("__w2")),
+                   _dvd(nvar("__w2"), nvar("n")), hp, dvd_p_n))
+    left_inner = _exists_elim(
+        nlam("p", Nat, _and(napp(nconst("Prime"), nvar("p")),
+                            _dvd(nvar("p"), nvar("__w")))),
+        target, from_d, from_h,
+        w_name="__w2", h_name="__hw2")
+    left = nlam(
+        "he", _exists(bounded),
+        _exists_elim(bounded, target, left_inner, nvar("he")))
+    # -- right branch: n has no proper divisor, so n is prime ----------------
+    le_e_n = napp(napp(napp(nconst("dvd_le"), nvar("e")), nvar("n")),
+                  nvar("he"), n_ne_zero)
+    ne_not = nlam(
+        "hnen", _not(_eq(nvar("e"), nvar("n"))),
+        _false_elim(
+            _or(_eq(nvar("e"), _one()), _eq(nvar("e"), nvar("n"))),
+            napp(napp(nvar("hf"), nvar("e")), le_e_n,
+                 _and_intro(
+                     _lt(_one(), nvar("e")),
+                     _and(_dvd(nvar("e"), nvar("n")),
+                          _not(_eq(nvar("e"), nvar("n")))),
+                     napp(napp(napp(nconst("lt_of_le_ne"), _one()),
+                               nvar("e")), nvar("h1e"),
+                          nlam("h1e_eq", _eq(_one(), nvar("e")),
+                               napp(nvar("hne1"),
+                                    _sym(_one(), nvar("e"),
+                                         nvar("h1e_eq"))))),
+                     _and_intro(_dvd(nvar("e"), nvar("n")),
+                                _not(_eq(nvar("e"), nvar("n"))),
+                                nvar("he"), nvar("hnen"))))))
+    eq_n = nlam(
+        "hen", _eq(nvar("e"), nvar("n")),
+        _or_inr(_eq(nvar("e"), _one()), _eq(nvar("e"), nvar("n")),
+                nvar("hen")))
+    eq_one = nlam(
+        "he1", _eq(nvar("e"), _one()),
+        _or_inl(_eq(nvar("e"), _one()), _eq(nvar("e"), nvar("n")),
+                nvar("he1")))
+    case1 = nlam(
+        "h1e", _le(_one(), nvar("e")),
+        _or_elim(
+            _eq(nvar("e"), _one()), _not(_eq(nvar("e"), _one())),
+            _or(_eq(nvar("e"), _one()), _eq(nvar("e"), nvar("n"))),
+            eq_one,
+            nlam("hne1", _not(_eq(nvar("e"), _one())),
+                 _or_elim(
+                     _eq(nvar("e"), nvar("n")),
+                     _not(_eq(nvar("e"), nvar("n"))),
+                     _or(_eq(nvar("e"), _one()),
+                         _eq(nvar("e"), nvar("n"))),
+                     eq_n, ne_not,
+                     napp(napp(nconst("eq_dec"), nvar("e")), nvar("n")))),
+            napp(napp(nconst("eq_dec"), nvar("e")), _one())))
+    e_eq_zero = napp(nconst("le_zero"), nvar("e"),
+                     napp(nconst("le_succ_succ"), nvar("e"), Zero,
+                          nvar("hse")))
+    dvd_zero_n = _subst(nlam("x", Nat, _dvd(nvar("x"), nvar("n"))),
+                        nvar("e"), Zero, e_eq_zero, nvar("he"))
+    case2 = nlam(
+        "hse", _le(_succ(nvar("e")), _one()),
+        _false_elim(
+            _or(_eq(nvar("e"), _one()), _eq(nvar("e"), nvar("n"))),
+            napp(n_ne_zero,
+                 napp(nconst("zero_dvd"), nvar("n"), dvd_zero_n))))
+    div_cases = nlam(
+        "e", Nat, nlam(
+            "he", _dvd(nvar("e"), nvar("n")),
+            _or_elim(
+                _le(_one(), nvar("e")),
+                _le(_succ(nvar("e")), _one()),
+                _or(_eq(nvar("e"), _one()), _eq(nvar("e"), nvar("n"))),
+                case1, case2,
+                napp(napp(nconst("le_total"), _one()), nvar("e")))))
+    prime_n = _and_intro(
+        _lt(_one(), nvar("n")),
+        npi("e", Nat,
+            nimp(_dvd(nvar("e"), nvar("n")),
+                 _or(_eq(nvar("e"), _one()),
+                     _eq(nvar("e"), nvar("n"))))),
+        nvar("hn"), div_cases)
+    right = nlam(
+        "hf", npi("d", Nat,
+                  nimp(_le(nvar("d"), nvar("n")),
+                       _not(napp(pred_d, nvar("d"))))),
+        _exists_intro(
+            prime_target, nvar("n"),
+            _and_intro(napp(nconst("Prime"), nvar("n")),
+                       _dvd(nvar("n"), nvar("n")),
+                       prime_n, napp(nconst("dvd_refl"), nvar("n")))))
+    step = nlam(
+        "n", Nat, nlam(
+            "H", npi("m", Nat,
+                     nimp(_lt(nvar("m"), nvar("n")),
+                          napp(pred, nvar("m")))),
+            nlam(
+                "hn", _lt(_one(), nvar("n")),
+                _or_elim(
+                    _exists(bounded),
+                    npi("d", Nat,
+                        nimp(_le(nvar("d"), nvar("n")),
+                             _not(napp(pred_d, nvar("d"))))),
+                    target, left, right, search))))
+    val = nlam(
+        "n", Nat,
+        napp(napp(napp(nconst("strong_ind"), pred), step), nvar("n")))
+    b.add_theorem("exists_prime_dvd", to_de_brujin(ty, []),
+                  to_de_brujin(val, []))
+
+
 def declare_primes(env: Environment) -> None:
     """Declare the number-theory vocabulary and prove Euclid's theorem."""
     b = TermBuilder(env)
@@ -1404,3 +2024,8 @@ def declare_primes(env: Environment) -> None:
     _declare_numtheory_defs(env, b)
     _declare_dvd_basics(env, b)
     _declare_prime_basics(env, b)
+    _declare_search(env, b)
+    _declare_dvd_dec(env, b)
+    _declare_strong_ind(env, b)
+    _declare_decidable(env, b)
+    _declare_prime_divisor(env, b)

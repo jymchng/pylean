@@ -62,6 +62,21 @@ KERNEL ERROR (type): type mismatch
   ...
 ```
 
+A batch run - more than one file, or a directory - ends with one summary
+line on **standard error**, so the per-file blocks above it can be read as
+a total instead of counted by eye:
+
+```
+SUMMARY: 2 file(s): 1 passed, 1 failed, 0 timed out
+```
+
+The counts are files, not declarations: `passed` are the files checked
+clean, `failed` the ones that errored, and `timed out` the ones stopped by
+`--timeout SECONDS` (they also count as failures for the exit status).
+The line is on standard error rather than standard output so that
+`--json`'s documents stay machine-readable; a single-file run prints no
+summary and its output is unchanged.
+
 A directory argument is expanded to every `*.py` file below it,
 recursively and in sorted order (non-Python files are ignored):
 
@@ -582,6 +597,17 @@ uses. Every file is processed even when one fails, and the exit status is
 1 when any file has an unresolved obligation. With more than one file,
 each file's human output is prefixed by a `== path` header, and a missing
 path is reported as `ERROR loading PATH: ...` rather than a traceback.
+
+A batch run (more than one file, or a directory) also ends with the
+summary line on standard error, the one `check` prints:
+
+```
+SUMMARY: 2 file(s): 1 passed, 1 failed, 0 timed out
+```
+
+`verify-program` and `report` have no timeout, so their `timed out` count
+is always 0. As for `check`, the line is on standard error so `--json`'s
+documents stay machine-readable, and a single-file run prints none.
 
 ### `pylean verify-program FILE... --json`
 

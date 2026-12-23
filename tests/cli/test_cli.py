@@ -562,7 +562,8 @@ def test_check_json_multiple_files_emits_one_document_each(tmp_path, capsys):
     bad = _write(tmp_path, "json_bad.py", KERNEL_ERROR_MODULE)
     assert main(["check", good, bad, "--json"]) == 1
     captured = capsys.readouterr()
-    assert captured.err == ""
+    # the batch summary goes to stderr, so stdout stays one document per file
+    assert "SUMMARY: 2 file(s): 1 passed, 1 failed, 0 timed out" in captured.err
     docs = _json_documents(captured.out)
     assert [d["file"] for d in docs] == [good, bad]
     assert [d["ok"] for d in docs] == [True, False]

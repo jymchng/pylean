@@ -139,7 +139,14 @@ def test_indexed_eq_declaration():
 
 
 def test_singleton_rule_rejects_two_ctors():
+    """A Prop inductive with two constructors cannot eliminate into Type.
+
+    The elimination, not just the flag, is asserted: the motive is fixed to
+    ``Prop`` in the recursor's type, so a Type motive is a kernel type error.
+    """
     env = Environment()
+    declare_empty(env, "False")
+    _nat(env)
     P = Sort(level_zero())
     a_inl = Pi("A", P, Pi("B", P, Pi("h", Var(1),
                                      app_n(Const("Or2"),
@@ -152,6 +159,79 @@ def test_singleton_rule_rejects_two_ctors():
                             [("Or2.inl", a_inl), ("Or2.inr", a_inr)],
                             level_zero())
     assert or2.is_prop and not or2.large_elim
+    rec = env.get("Or2.rec")
+    assert "motive : (__t : (Or2 A B)) -> Prop" in rec.type.to_string()
+
+    motive = Lam("t", app_n(Const("Or2"),
+                            [Const("False"), Const("False")]),
+                 Const("Nat"))
+    with pytest.raises(KernelError) as excinfo:
+        TypeChecker(env).infer(app_n(Const("Or2.rec"),
+                                     [Const("False"), Const("False"),
+                                      motive]))
+    assert str(excinfo.value) == "type mismatch"
+    assert excinfo.value.kind == "type"
+    rendered = excinfo.value.render()
+    assert "expected:   Prop" in rendered
+    assert "actual:     Type" in rendered
+
+
+def test_singleton_rule_accepts_one_ctor_of_proof_fields():
+    """A Prop inductive with one constructor and only proof fields may
+    eliminate into Type (the conjunction shape)."""
+    env = Environment()
+    declare_empty(env, "False")
+    _nat(env)
+    P = Sort(level_zero())
+    mk = Pi("A", P, Pi("B", P, Pi("a", Var(1),
+         Pi("b", Var(1), app_n(Const("And2"), [Var(3), Var(2)])))))
+    and2 = declare_inductive(env, "And2", (),
+                             [("A", P), ("B", P)], [],
+                             [("And2.mk", mk)], level_zero())
+    assert and2.is_prop and and2.large_elim
+
+    rec = env.get("And2.rec")
+    levels = tuple(level_one() for _ in rec.levels)
+    motive = Lam("t", app_n(Const("And2"),
+                            [Const("False"), Const("False")]),
+                 Const("Nat"))
+    # The motive is accepted at Type: what comes back is the rest of the
+    # recursor's telescope, not a kernel error.
+    ty = TypeChecker(env).infer(app_n(Const("And2.rec", levels),
+                                      [Const("False"), Const("False"),
+                                       motive]))
+    assert isinstance(ty, Pi)
+
+
+def test_singleton_rule_rejects_one_ctor_with_a_data_field():
+    """A Prop inductive with one constructor that has a non-proof field is
+    not a singleton, so it cannot eliminate into Type either."""
+    env = Environment()
+    _nat(env)
+    ctor = Pi("n", Const("Nat"), Const("Witness"))
+    witness = declare_inductive(env, "Witness", (), [], [],
+                                [("Witness.mk", ctor)], level_zero())
+    assert witness.is_prop and not witness.large_elim
+
+    motive = Lam("t", Const("Witness"), Const("Nat"))
+    with pytest.raises(KernelError) as excinfo:
+        TypeChecker(env).infer(app_n(Const("Witness.rec"), [motive]))
+    assert str(excinfo.value) == "type mismatch"
+    assert excinfo.value.kind == "type"
+
+
+def test_type_inductive_is_unaffected():
+    """The singleton rule is a Prop rule: a Type inductive with a data field
+    keeps large elimination."""
+    env = Environment()
+    nat = _nat(env)
+    assert not nat.is_prop and nat.large_elim
+
+    rec = env.get("Nat.rec")
+    levels = tuple(level_one() for _ in rec.levels)
+    motive = Lam("n", Const("Nat"), Const("Nat"))
+    ty = TypeChecker(env).infer(app_n(Const("Nat.rec", levels), [motive]))
+    assert isinstance(ty, Pi)
 
 
 def test_exists_is_prop_with_nonprop_fields():

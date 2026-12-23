@@ -81,6 +81,14 @@ invalidated by the same mutation counter (`remove` included, and copied by
 noise (about 1.8 / 1.3-1.8 / 2.0 ms for 10,000 calls, before and after);
 the benchmark is stdlib-only and lives in `scripts/bench.py`.
 
+Large elimination from a proposition follows the Coq/Lean singleton rule
+(`kernel/inductives.py`): a `Prop` inductive may eliminate into `Type` only
+when it has at most one constructor and that constructor has no non-proof
+fields. `tests/kernel/test_inductives.py` pins each side - two constructors
+(`Or2`) and one constructor with a data field (`Witness`) are rejected by the
+kernel with a type mismatch when a `Type` motive is applied, while a single
+constructor of proof fields (`And2`) and a `Type` inductive (`Nat`) accept one.
+
 Strict positivity is pinned in `tests/kernel/test_inductives.py`: an occurrence
 of the inductive in the domain of a function-typed constructor field
 (`Bad.mk : (Bad -> Nat) -> Bad`) and a nested occurrence inside another type

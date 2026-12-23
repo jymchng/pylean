@@ -83,6 +83,17 @@ constructor's argument (`Nested.mk : Maybe Nested -> Nested`) both raise
 `PositiveOccurrenceError` with the kernel's message, while a direct recursive
 argument (`Tree.node : Tree -> Tree`) is accepted.
 
+The recursor's iota rule is pinned by `tests/kernel/test_recursor_iota.py`
+for *parameterised* inductives, where the motive is a function of the
+parameter and the computation has to substitute both it and the induction
+hypotheses: the test declares its own `Box A` (`empty`, `one`, `more : Box A ->
+Box A`) and `MyList A` (`nil`, `cons`), reduces `Box.rec` on a constructor
+application and asserts definitional equality with the expected term - the
+method applied to the field and to the recursive call - rather than merely that
+it reduced. `length (cons a xs)` reduces to `succ (length xs)` (the IH is the
+recursive result), and a motive built from the parameter (`motive b = Box Nat`)
+is covered as well.
+
 The environment is append-only and imports are idempotent: admitting a
 declaration that is identical to the one already stored (same class, universe
 parameters, type and value) is a no-op that returns the stored declaration and

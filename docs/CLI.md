@@ -643,6 +643,22 @@ same exit status in both modes.
 A file with no `@contract` functions prints
 `no @contract functions found in FILE`.
 
+A `FAILED` obligation that is attributed to a source line also prints that
+line's text, stripped, under the obligation -- so the statement can be found
+without searching the file:
+
+```
+  [FAILED] loop invariant preservation (line 10): (((0 <= i!1) and (i!1 < n)) -> ...
+         not discharged automatically (a manual proof or a trusted certificate is required) for goal: ...
+         line 10: while i < n:
+```
+
+The number is a line of `FILE`: the verifier records it relative to the
+function's own source block, and the command maps it back before printing.
+Obligations with no source line -- the postcondition, a contract failure --
+print nothing extra, and nothing is printed for a `VERIFIED` obligation. The
+`--json` document carries the line in `loop_line` and never the source text.
+
 `FILE` may be several files, or a directory, which is expanded
 recursively to its sorted `*.py` files -- the same expansion `check`
 uses. Every file is processed even when one fails, and the exit status is

@@ -725,16 +725,44 @@ class VerificationReport:
         return not self.verified and \
             any(o.status != "FAILED" for o in self.obligations)
 
-    def render(self) -> str:
+    def render(self, source: Optional[List[str]] = None,
+               line_offset: int = 0) -> str:
+        """The human report.
+
+        ``source`` is the verified file's lines, when the caller read the file
+        from disk: a FAILED obligation that is attributed to a source line
+        (``_kind_line``) then shows that line's text under it, so a reader does
+        not have to find the statement themselves.  Obligations without a line
+        (the postcondition, a contract failure) and lines outside the file are
+        left out, and the text is stripped - the report is not a code listing.
+
+        ``line_offset`` maps the recorded line to the file: the translator
+        parses the function's own source block (``inspect.getsource``), so its
+        line numbers are relative to that block and the caller - which knows
+        where the block starts - supplies the difference.  It defaults to 0 so
+        a report rendered without the file keeps the numbers it records.
+        """
         lines = ["Verification Report",
                  "===================", "",
                  "Function: " + self.function, "",
                  "Obligations:"]
         for o in self.obligations:
-            lines.append("  [%s] %s: %s" % (o.solver_label, o.kind,
+            kind = o.kind
+            n = _kind_line(kind)
+            if n > 0 and line_offset:
+                kind = kind.replace("(line %d)" % n,
+                                    "(line %d)" % (n + line_offset))
+            lines.append("  [%s] %s: %s" % (o.solver_label, kind,
                                             to_string(o.formula)))
             if o.detail:
                 lines.append("         " + o.detail)
+            if source is not None and o.status == "FAILED":
+                if n > 0:
+                    n = n + line_offset
+                if 0 < n <= len(source):
+                    text = source[n - 1].strip()
+                    if text:
+                        lines.append("         line %d: %s" % (n, text))
         lines.append("")
         if self.verified:
             lines.append("Kernel:  all generated proofs independently "

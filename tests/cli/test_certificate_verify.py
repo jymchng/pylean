@@ -108,10 +108,36 @@ def test_certificate_verify_rejects_malformed_documents(tmp_path, capsys):
     assert "not valid JSON" in err
 
     incomplete = tmp_path / "incomplete.json"
-    incomplete.write_text(json.dumps({"name": "x"}), encoding="utf-8")
+    incomplete.write_text(
+        json.dumps({"schema": "pylean-certificate-1", "name": "x"}),
+        encoding="utf-8")
     assert main(["certificate-verify", str(incomplete)]) == 1
     err = capsys.readouterr().err
     assert "no 'statement' field" in err
+
+
+def test_certificate_verify_rejects_a_missing_schema(certificate, tmp_path,
+                                                     capsys):
+    """A document without a schema field is rejected by name."""
+    doc = json.loads(certificate.read_text(encoding="utf-8"))
+    del doc["schema"]
+    path = tmp_path / "no_schema.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert main(["certificate-verify", str(path)]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("CERTIFICATE ERROR:")
+    assert "no 'schema' field" in err
+
+
+def test_certificate_verify_rejects_an_unknown_schema(certificate, tmp_path,
+                                                      capsys):
+    """A document from another format is rejected by name, not misread."""
+    path = _tampered(certificate, tmp_path, schema="pylean-certificate-999")
+    assert main(["certificate-verify", str(path)]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("CERTIFICATE ERROR:")
+    assert "unknown certificate schema" in err
+    assert "pylean-certificate-999" in err
 
 
 def test_certificate_verify_json_is_one_object(certificate, capsys):

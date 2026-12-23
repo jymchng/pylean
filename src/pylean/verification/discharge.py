@@ -162,46 +162,137 @@ def _nat_numeral(n: int):
     return e
 
 
-def _kernel_term(e: Sym, ctx):
-    """The kernel `Nat` term for ``e``, or None outside the faithful fragment.
+def _nat_add(a, b):
+    from pylean.kernel import Const, App
+    return App(App(Const("Nat.add"), a), b)
 
-    Only non-negative numerals, variables, addition and multiplication are
-    translated: every such term is non-negative, so `Nat`'s (truncating)
-    operations agree with the unbounded-integer semantics there.  Subtraction,
-    division, modulo, negation and list operations are left out because a
-    truncated result would be a different claim, and a proof of the wrong
-    claim is worse than no proof.
+
+def _nat_mul(a, b):
+    from pylean.kernel import Const, App
+    return App(App(Const("Nat.mul"), a), b)
+
+
+def _kernel_pair(e: Sym, ctx):
+    """The kernel `Nat` pair ``(pos, neg)`` whose *difference* is ``e``'s
+    integer value, or None outside the faithful fragment.
+
+    The verification semantics is unbounded integers, so a term is encoded by
+    its positive and negative parts rather than by a single `Nat`: ``e`` is
+    ``pos - neg`` exactly, for every integer value.  Addition adds the parts,
+    subtraction swaps them (that is exact integer subtraction), and
+    multiplication is the ring product
+    ``(p1*p2 + n1*n2, p1*n2 + n1*p2)``.
+
+    This is deliberately *not* `Nat.sub`: `Nat` truncates at zero, and the
+    semantics does not, so translating ``0 - 5`` to ``Nat.sub 0 5`` would
+    kernel-prove ``0 - 5 == 0``, a claim this pipeline's own SMT side (which
+    declares `Int`) calls false.  A variable is ``(x, 0)`` because the kernel
+    has no integers; an identity proved for every `Nat` value of the variables
+    is a polynomial identity, so it holds for every integer value too, and the
+    pair difference is the exact integer value at those.
+
+    Division, modulo, negation and list operations stay out: they have no
+    faithful encoding in this fragment.
     """
-    from pylean.kernel import Const, App, Var as KVar
+    from pylean.kernel import Const, Var as KVar
     if isinstance(e, IntVal):
-        if e.value < 0 or e.value > _KERNEL_MAX_NUMERAL:
+        if e.value >= 0:
+            if e.value > _KERNEL_MAX_NUMERAL:
+                return None
+            return (_nat_numeral(e.value), Const("Nat.zero"))
+        if -e.value > _KERNEL_MAX_NUMERAL:
             return None
-        return _nat_numeral(e.value)
+        return (Const("Nat.zero"), _nat_numeral(-e.value))
     if isinstance(e, Var):
         found = ctx.find(e.name)
         if found is None:
             return None
-        return KVar(found[0])
+        return (KVar(found[0]), Const("Nat.zero"))
     if isinstance(e, Add):
-        left = _kernel_term(e.left, ctx)
-        right = _kernel_term(e.right, ctx)
+        left = _kernel_pair(e.left, ctx)
+        right = _kernel_pair(e.right, ctx)
         if left is None or right is None:
             return None
-        return App(App(Const("Nat.add"), left), right)
+        return (_nat_add(left[0], right[0]), _nat_add(left[1], right[1]))
+    if isinstance(e, Sub):
+        left = _kernel_pair(e.left, ctx)
+        right = _kernel_pair(e.right, ctx)
+        if left is None or right is None:
+            return None
+        return (_nat_add(left[0], right[1]), _nat_add(left[1], right[0]))
     if isinstance(e, Mul):
-        left = _kernel_term(e.left, ctx)
-        right = _kernel_term(e.right, ctx)
+        left = _kernel_pair(e.left, ctx)
+        right = _kernel_pair(e.right, ctx)
         if left is None or right is None:
             return None
-        return App(App(Const("Nat.mul"), left), right)
+        return (_nat_add(_nat_mul(left[0], right[0]),
+                         _nat_mul(left[1], right[1])),
+                _nat_add(_nat_mul(left[0], right[1]),
+                         _nat_mul(left[1], right[0])))
     return None
+
+
+def _numeral_value(e):
+    """The integer value of a closed Nat numeral, or None."""
+    from pylean.kernel import Const, unfold_app
+    head, args = unfold_app(e)
+    if not isinstance(head, Const):
+        return None
+    if head.name == "Nat.zero" and not args:
+        return 0
+    if head.name == "Nat.succ" and len(args) == 1:
+        inner = _numeral_value(args[0])
+        if inner is not None and inner + 1 <= _KERNEL_MAX_NUMERAL:
+            return inner + 1
+    return None
+
+
+def _canon_sum(e):
+    """One canonical spelling of a `Nat` sum: its numeral first, zero dropped.
+
+    `Nat.add` recurses on its *first* argument, so `add x 1` is stuck while
+    `add 1 x` reduces; the sum's addends are flattened, the numerals are added
+    up and put in front, and a zero constant is dropped.  Every step keeps the
+    value (addition is associative and commutative on `Nat` and `add 0 t` is
+    `t` definitionally), so a proof of the canonical equation is a proof of the
+    original one - it only gives the kernel a form it can reduce.
+    """
+    from pylean.kernel import Const, unfold_app
+    flat = []
+
+    def walk(t):
+        head, args = unfold_app(t)
+        if isinstance(head, Const) and head.name == "Nat.add" and len(args) == 2:
+            walk(args[0])
+            walk(args[1])
+        else:
+            flat.append(t)
+
+    walk(e)
+    total = 0
+    rest = []
+    for t in flat:
+        v = _numeral_value(t)
+        if v is None:
+            rest.append(t)
+        else:
+            total += v
+    if not rest:
+        return _nat_numeral(total)
+    acc = rest[-1]
+    for t in reversed(rest[:-1]):
+        acc = _nat_add(t, acc)
+    if total == 0:
+        return acc
+    return _nat_add(_nat_numeral(total), acc)
 
 
 def kernel_reflexivity_proof(formula: Sym):
     """A kernel-checked proof of ``formula`` by reflexivity, or None.
 
-    The translation is the SMT-LIB fragment's arithmetic read as `Nat` terms
-    (see :func:`_kernel_term`), and the proof is `Eq.refl` at the left side:
+    The translation is the SMT-LIB fragment's arithmetic, encoded by positive
+    and negative `Nat` parts (see :func:`_kernel_pair`), and the proof is
+    `Eq.refl` at the left side of the difference equation:
     the kernel then has to convert both sides itself, which is what makes the
     result a theorem rather than a solver's opinion.  A formula the kernel
     does not accept answers None, and the caller keeps its honest
@@ -216,10 +307,17 @@ def kernel_reflexivity_proof(formula: Sym):
     ctx = LocalContext()
     for name in free_vars(f):
         ctx = ctx.push(name, Const("Nat"))
-    lhs = _kernel_term(f.left, ctx)
-    rhs = _kernel_term(f.right, ctx)
-    if lhs is None or rhs is None:
+    left = _kernel_pair(f.left, ctx)
+    right = _kernel_pair(f.right, ctx)
+    if left is None or right is None:
         return None
+    # p1 - n1 == p2 - n2  iff  p1 + n2 == p2 + n1, and both sides are Nat
+    # terms, so the kernel can check the equation as it stands.  Each side is
+    # put in the sum normal form first (see _canon_sum): the kernel decides
+    # definitional equality, and add recurses on its first argument, so a
+    # numeral in front is what makes an open sum reduce.
+    lhs = _canon_sum(_nat_add(left[0], right[1]))
+    rhs = _canon_sum(_nat_add(right[0], left[1]))
     nat = Const("Nat")
     statement = App(App(App(Const("Eq", (level_one(),)), nat), lhs), rhs)
     proof = App(App(Const("Eq.refl", (level_one(),)), nat), lhs)

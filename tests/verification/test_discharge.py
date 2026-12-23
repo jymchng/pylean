@@ -27,6 +27,7 @@ from pylean.verification.semantics import (
     ListElem,
     Lt,
     Mod,
+    Mul,
     Not,
     Or,
     Sub,
@@ -266,10 +267,11 @@ class TestSolverDischarger:
 class TestKernelReconstruction:
     """A solver answer becomes a theorem only through a kernel proof."""
 
-    # 2 + x and 1 + (1 + x) are definitionally equal through Nat.add's
-    # recursion on its first argument, but the (untrusted) simplifier does not
-    # fold either side, so the default discharger leaves the obligation open.
-    DEF_EQ_GOAL = Eq(Add(IntVal(2), X), Add(IntVal(1), Add(IntVal(1), X)))
+    # 2 + x*x and x*x + 2 are definitionally equal once each side is put in
+    # the canonical sum form (a numeral first), but the term is nonlinear, so
+    # the linear discharger has no affine form for it and leaves the obligation
+    # open - the kernel is the one that decides it.
+    DEF_EQ_GOAL = Eq(Add(IntVal(2), Mul(X, X)), Add(Mul(X, X), IntVal(2)))
 
     def test_the_kernel_closes_what_the_simplifier_cannot(self):
         assert default_discharger(self.DEF_EQ_GOAL)[0] == "FAILED"

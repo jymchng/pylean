@@ -310,6 +310,30 @@ def loop_exit_not_implied(n: int) -> int:
 
 @contract
 @requires(lambda n: n >= 0)
+@ensures(lambda n, result: result == n)
+def exit_with_final_i(n: int) -> int:
+    i = 0
+    result = 0
+    # invariant: i <= n
+    while i < n:
+        i = i + 1
+        result = i
+    return result
+
+
+@contract
+@requires(lambda n: n >= 0)
+@ensures(lambda n, result: result == n)
+def exit_overshoot(n: int) -> int:
+    i = 0
+    # invariant: i <= n
+    while i < n:
+        i = i + 2
+    return i
+
+
+@contract
+@requires(lambda n: n >= 0)
 @ensures(lambda result: result >= 0)
 def sum_range(n: int) -> int:
     total = 0
@@ -1323,15 +1347,15 @@ class TestVerifyProgram:
         assert [o.status for o in report.obligations] == ["VERIFIED"]
         assert "Result:  VERIFIED" in report.render()
 
-    def test_conditional_expression_with_a_failing_else_branch_is_failed(self):
-        """The else branch returns 0, which cannot prove result == x: the
-        conjunction keeps that branch, so the report is FAILED, never
-        VERIFIED."""
+    def test_conditional_expression_else_branch_is_vacuous_under_requires(self):
+        """The else branch returns 0, which cannot prove result == x on its
+        own - but `requires x >= 0` makes that branch unreachable, so the
+        implication is vacuously true and the linear checker proves it (both
+        inequalities follow from the contradictory premise)."""
         report = verify_program(ifexp_else_failed)
-        assert report.verified is False
-        assert report.partially_verified is False
-        assert report.obligations[-1].status == "FAILED"
-        assert "Result:  FAILED (obligations remain unresolved)" in report.render()
+        assert report.verified is True
+        assert report.obligations[-1].status == "VERIFIED"
+        assert "Result:  VERIFIED" in report.render()
 
     def test_conditional_expression_in_a_contract_is_translated(self):
         """A `requires` written as `a if c else b` reaches the analyzer as an
@@ -1442,16 +1466,45 @@ class TestVerifyProgram:
         assert exit_obl[0].status == "VERIFIED"
         assert "Result:  VERIFIED" in report.render()
 
-    def test_loop_exit_obligation_that_does_not_follow_is_failed(self):
-        """`i >= 0 and not (i < n)` does not give `i == n`: FAILED, and the
-        report is never VERIFIED."""
+    def test_loop_exit_after_an_iteration_reads_the_final_names(self):
+        """After the last iteration `i` is exactly `n` (the guard failed), so
+        the exit obligation is VERIFIED.  The zero-iteration exit is the one
+        that still fails - `n` may be negative and `i` is then 0 - and it is
+        the postcondition obligation that carries it, so the report is never
+        VERIFIED."""
         report = verify_program(loop_exit_not_implied)
+        assert report.verified is False
+        exit_obl = [o for o in report.obligations
+                    if o.kind.startswith("loop exit")]
+        assert len(exit_obl) == 1
+        assert exit_obl[0].status == "VERIFIED"
+        post = [o for o in report.obligations if o.kind == "postcondition"]
+        assert len(post) == 1
+        assert post[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_loop_exit_that_genuinely_does_not_follow_is_failed(self):
+        """`i <= n` does not give `i == n` after `i += 2`: the overshoot leaves
+        `i` above `n`, so the exit obligation is FAILED."""
+        report = verify_program(exit_overshoot)
         assert report.verified is False
         exit_obl = [o for o in report.obligations
                     if o.kind.startswith("loop exit")]
         assert len(exit_obl) == 1
         assert exit_obl[0].status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()
+
+    def test_loop_exit_sees_the_value_the_last_iteration_left(self):
+        """`result` is set from `i` inside the loop, so `result == n` needs the
+        post-body SSA names: the exit obligation reads them (and the facts that
+        define them) and the program is VERIFIED."""
+        report = verify_program(exit_with_final_i)
+        assert report.verified is True
+        exit_obl = [o for o in report.obligations
+                    if o.kind.startswith("loop exit")]
+        assert len(exit_obl) == 1
+        assert exit_obl[0].status == "VERIFIED"
+        assert "Result:  VERIFIED" in report.render()
 
     def test_loop_with_false_invariant_on_entry_is_not_verified(self):
         """`i >= 5` after `i = 0` fails initialization; even though
@@ -1563,15 +1616,18 @@ class TestVerifyProgram:
 
     def test_for_range_with_a_failing_postcondition_is_failed(self):
         """The postcondition claims the sum of 0..n-1 equals n: no invariant
-        implies it, so the obligation is FAILED and never VERIFIED."""
+        implies it.  The exit obligation is where that is caught (the
+        postcondition obligation only sees the zero-iteration exit), so the
+        report is never VERIFIED."""
         report = verify_program(sum_range_bad)
         assert report.verified is False
-        # The preservation obligation is discharged; only the postcondition
-        # remains, which is why the report is partially (not fully) verified.
+        # The preservation obligation is discharged; the exit is not, which
+        # is why the report is partially (not fully) verified.
         assert report.partially_verified is True
-        main = report.obligations[-1]
-        assert main.kind == "postcondition"
-        assert main.status == "FAILED"
+        exit_obl = [o for o in report.obligations
+                    if o.kind.startswith("loop exit")]
+        assert len(exit_obl) == 1
+        assert exit_obl[0].status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()
 
 
@@ -1608,16 +1664,17 @@ class TestAugmentedAssignmentVerification:
         assert preserve[0].status == "FAILED"
         assert "Result:  VERIFIED" not in report.render()
 
-    def test_augassign_loop_with_a_too_weak_invariant_is_failed(self):
-        """`i >= 0` is preserved but cannot establish `result == n` at the
-        loop exit: the postcondition obligation is FAILED, so a weak
-        invariant is never reported as a proof."""
+    def test_augassign_loop_with_a_weak_invariant_still_verifies(self):
+        """`i >= 0` is preserved and the last iteration leaves `i == n`, so
+        the exit obligation reads the final `i` and discharges; the
+        zero-iteration exit has `n == 0` by the same argument.  The invariant
+        is weak, but the program is correct and is reported as such."""
         report = verify_program(accumulate_weak_invariant)
-        assert report.verified is False
-        post = [o for o in report.obligations if o.kind == "postcondition"]
-        assert len(post) == 1
-        assert post[0].status == "FAILED"
-        assert "Result:  VERIFIED" not in report.render()
+        assert report.verified is True
+        exit_obl = [o for o in report.obligations
+                    if o.kind.startswith("loop exit")]
+        assert exit_obl[0].status == "VERIFIED"
+        assert "Result:  VERIFIED" in report.render()
 
     def test_augassign_unmodelled_operator_is_failed_not_verified(self):
         """`y <<= 1` has no wp rule: it is an explicit unsupported-construct

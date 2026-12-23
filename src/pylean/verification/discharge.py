@@ -381,7 +381,13 @@ def _is_trivially_valid(premise: Sym, conclusion: Sym) -> bool:
     if _is_conjunct_of(premise, conclusion):
         return True
     if isinstance(conclusion, Eq):
-        return simplify(conclusion.left) == simplify(conclusion.right)
+        if simplify(conclusion.left) == simplify(conclusion.right):
+            return True
+        # an equality is two inequalities: a == b iff a <= b and b <= a
+        return (_prove_inequality(premise, conclusion.right - conclusion.left,
+                                 False)
+                and _prove_inequality(premise, conclusion.left - conclusion.right,
+                                     False))
     if isinstance(conclusion, Le):
         return _prove_inequality(premise,
                                  conclusion.right - conclusion.left, False)
@@ -473,6 +479,14 @@ def _nonnegative(premise: Sym) -> list:
         return [premise.right - premise.left - IntVal(1)]
     if isinstance(premise, Eq):
         return [premise.right - premise.left, premise.left - premise.right]
+    if isinstance(premise, Not):
+        # a negated comparison is a fact over the integers: not (a <= b) is
+        # a > b, and not (a < b) is a >= b.  A negated equality is not.
+        inner = premise.inner
+        if isinstance(inner, Le):
+            return [inner.left - inner.right - IntVal(1)]
+        if isinstance(inner, Lt):
+            return [inner.left - inner.right]
     return []
 
 

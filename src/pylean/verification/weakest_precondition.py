@@ -334,6 +334,14 @@ def _wp(stmt, Q: Sym, obligations, loop=None, post: Sym = None) -> Sym:
         # true postcondition as FAILED -- or, if Q were dropped, accepting a
         # loop whose exit state does not satisfy it.
         exit_wp = simplify(Implies(And(ambient, Not(stmt.cond)), Q))
+        # The exit after an iteration reads the final SSA names instead: the
+        # guard failed *after* the body ran, so `result` is the value the last
+        # iteration gave it.  The zero-iteration exit stays checked by the
+        # wp below (`I and (not C -> Q)`), which is substituted through the
+        # statements before the loop.
+        after_exit = _after_iteration(stmt, Q)
+        if after_exit is not None:
+            exit_wp = simplify(after_exit)
         obligations.append((_loop_kind("loop exit", stmt), exit_wp))
         return simplify(And(inv, Implies(Not(stmt.cond), Q)))
 
@@ -396,6 +404,38 @@ def _base_name(name: str) -> str:
         if name[i] == "!":
             return name[0:i]
     return name
+
+
+def _after_iteration(stmt: "While", Q: Sym):
+    """``Q`` read in the state an iteration leaves behind, or ``None``.
+
+    A loop can exit before its body ever runs (the pre-state, which the
+    caller's formula already covers) or after an iteration, and in the second
+    case every variable the body assigned has its final SSA name.  Stating
+    the exit only over the pre-state names asks ``result == n`` of the value
+    ``result`` had *before* the loop even when the last iteration set it from
+    ``i``; this is the other half, with the same substitution
+    ``_variant_after`` makes for the termination variant.
+
+    The premise is the invariant and the guard of the iteration that ran, the
+    equalities that define the post-body names, and the post-state guard's
+    negation (the loop exits).  ``None`` when the body is not straight-line or
+    leaves the guard syntactically unchanged: a branch has no single
+    post-state, a ``break`` exit belongs to the preservation obligation, and
+    an unchanged guard means the pre-state formula already covers that exit.
+    """
+    q_after = _variant_after(stmt.body, Q)
+    if q_after is None:
+        return None
+    c_after = _variant_after(stmt.body, stmt.cond)
+    qpost, facts = q_after
+    cpost, _cfacts = c_after
+    if cpost == stmt.cond:
+        return None
+    premise = And(And(stmt.invariant, stmt.cond), Not(cpost))
+    for fact in facts:
+        premise = And(premise, fact)
+    return Implies(premise, qpost)
 
 
 def _variant_after(body: List, variant: Sym):

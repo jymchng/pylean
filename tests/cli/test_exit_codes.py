@@ -28,16 +28,18 @@ def increment(x: int) -> int:
     return y
 """
 
-# The postcondition is an identity (VERIFIED) while the division-safety
-# guard stays FAILED: the report is PARTIALLY VERIFIED, not VERIFIED.
+# The postcondition is an identity (VERIFIED) while the divisor is unguarded,
+# so the division-safety obligation stays FAILED: the report is PARTIALLY
+# VERIFIED, not VERIFIED. (It used to be `safe_div` with `@requires(b != 0)`;
+# once the safety walk started assuming the precondition, that program became
+# fully VERIFIED, and a PARTIAL example has to stay partial for a real reason.)
 PARTIAL_MODULE = """\
-from pylean.verification import contract, requires, ensures
+from pylean.verification import contract, ensures
 
 
 @contract
-@requires(lambda a, b: b != 0)
 @ensures(lambda a, b, result: result == a // b)
-def safe_div(a: int, b: int) -> int:
+def unguarded_div(a: int, b: int) -> int:
     return a // b
 """
 

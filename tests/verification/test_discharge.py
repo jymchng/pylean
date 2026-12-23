@@ -11,10 +11,12 @@ from pylean import solvers
 from pylean.verification.discharge import (
     _is_trivially_valid,
     default_discharger,
+    kernel_reflexivity_proof,
     smt_of,
     solver_discharger,
 )
 from pylean.verification.semantics import (
+    Add,
     And,
     BoolVal,
     Eq,
@@ -26,6 +28,7 @@ from pylean.verification.semantics import (
     Mod,
     Not,
     Or,
+    Sub,
     Var,
     to_string,
 )
@@ -253,3 +256,56 @@ class TestSolverDischarger:
         calls = self._backends(monkeypatch, "unsat")
         solver_discharger(Eq(ListElem("xs", X), IntVal(0)))
         assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# the first slice of certificate reconstruction
+# ---------------------------------------------------------------------------
+
+class TestKernelReconstruction:
+    """A solver answer becomes a theorem only through a kernel proof."""
+
+    # 2 + x and 1 + (1 + x) are definitionally equal through Nat.add's
+    # recursion on its first argument, but the (untrusted) simplifier does not
+    # fold either side, so the default discharger leaves the obligation open.
+    DEF_EQ_GOAL = Eq(Add(IntVal(2), X), Add(IntVal(1), Add(IntVal(1), X)))
+
+    def test_the_kernel_closes_what_the_simplifier_cannot(self):
+        assert default_discharger(self.DEF_EQ_GOAL)[0] == "FAILED"
+        proof = kernel_reflexivity_proof(self.DEF_EQ_GOAL)
+        assert proof is not None
+
+    def test_a_goal_the_kernel_rejects_has_no_proof(self):
+        assert kernel_reflexivity_proof(Eq(X, IntVal(3))) is None
+        assert kernel_reflexivity_proof(Eq(IntVal(1), IntVal(2))) is None
+
+    def test_subtraction_is_outside_the_fragment(self):
+        """`Nat` truncates where the semantics does not, so a subtraction is
+        never translated - even when it happens to be equal here."""
+        assert kernel_reflexivity_proof(Eq(Sub(X, IntVal(0)), X)) is None
+
+    def test_a_non_equality_is_outside_the_fragment(self):
+        assert kernel_reflexivity_proof(Le(X, X)) is None
+
+    def test_unsat_that_the_kernel_can_close_is_verified(self, monkeypatch):
+        """The solver's unsat answer is not the proof: the kernel closes the
+        goal by reflexivity, and only then is the obligation VERIFIED."""
+        TestSolverDischarger()._backends(monkeypatch, "unsat")
+        status, detail, axioms = solver_discharger(self.DEF_EQ_GOAL)
+        assert status == "VERIFIED"
+        assert "kernel-checked" in detail
+        assert axioms == []
+
+    def test_unsat_the_kernel_cannot_close_stays_unverified(self, monkeypatch):
+        TestSolverDischarger()._backends(monkeypatch, "unsat")
+        status, detail, _ = solver_discharger(Eq(X, IntVal(3)))
+        assert status == "UNVERIFIED (solver: stub)"
+        assert "no certificate reconstruction" in detail
+
+    def test_a_lying_solver_never_yields_verified(self, monkeypatch):
+        """The stub answers unsat for a false goal; the kernel disagrees, so
+        the solver's answer can never become a theorem."""
+        TestSolverDischarger()._backends(monkeypatch, "unsat")
+        status, _, _ = solver_discharger(Eq(IntVal(1), IntVal(2)))
+        assert status != "VERIFIED"
+        assert status == "UNVERIFIED (solver: stub)"

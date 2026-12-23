@@ -134,6 +134,21 @@ class TestWpSimpleStatements:
                        Eq(Var("__result__"), IntVal(2)))
         assert result == Eq(Add(Var("x"), IntVal(1)), IntVal(2))
 
+    def test_every_return_is_checked_against_the_postcondition(self):
+        """A `return` is terminal: its wp is the postcondition at that exit,
+        not the wp of the statements after it (which are unreachable from
+        there). Reading the running continuation made every return but the
+        last disappear, because the last one had already substituted
+        `__result__` away - so an early return could not break Q at all."""
+        Q = Eq(Var("__result__"), IntVal(2))
+        result, obligations = wp([Return(IntVal(1)), Return(IntVal(2))], Q)
+        assert result == BoolVal(False)
+        assert obligations == []
+        # and the late return alone does satisfy it, so the failure above is
+        # the first return and not a broken substitution
+        late, _ = wp([Return(IntVal(2))], Q)
+        assert late == BoolVal(True)
+
     def test_assert_requires_condition_and_keeps_it_as_hypothesis(self):
         """wp(assert p, Q) = p and (p -> Q): Q is proved under p."""
         result, obligations = wp([Assert(Var("p"), "boom")], Q)

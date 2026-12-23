@@ -544,6 +544,24 @@ def contract_unsupported_then_failed_post(x: int) -> int:
     return x
 
 
+@contract
+@requires(lambda x: x < 10)
+@invariant(lambda result: result < 10)
+def early_return_breaks_invariant(x: int) -> int:
+    if x > 0:
+        return x + 10
+    return x
+
+
+@contract
+@requires(lambda x: x < 10)
+@invariant(lambda result: result < 10)
+def early_return_keeps_invariant(x: int) -> int:
+    if x > 5:
+        return 9
+    return x
+
+
 class TestLambdaTranslation:
     def test_lambda_body_expr_finds_the_lambda(self):
         body = vc._lambda_body_expr(increment.__pylean_requires__[0])
@@ -1523,3 +1541,32 @@ class TestUnsupportedContractConstructs:
         post = [o for o in report.obligations if o.kind == "postcondition"]
         assert len(post) == 1
         assert post[0].status == "FAILED"
+
+
+# ---------------------------------------------------------------------------
+# a function-level `@invariant` is an exit condition
+# ---------------------------------------------------------------------------
+
+class TestFunctionInvariantAtEveryExit:
+    """`@invariant` has to hold wherever the function leaves.
+
+    Folding it into the postcondition is what gives that: wp applies the
+    postcondition at every `return`, so an early return cannot skip it. The
+    two tests below are the pair that tells a check at every exit from a check
+    of the final value only - the bad function returns normally in one branch
+    and early in the other, and the good one is its fixed counterpart.
+    """
+
+    def test_an_early_return_that_breaks_the_invariant_is_failed(self):
+        report = verify_program(early_return_breaks_invariant)
+        assert report.verified is False
+        post = [o for o in report.obligations if o.kind == "postcondition"]
+        assert len(post) == 1
+        assert post[0].status == "FAILED"
+        assert "Result:  VERIFIED" not in report.render()
+
+    def test_an_early_return_that_keeps_the_invariant_is_verified(self):
+        report = verify_program(early_return_keeps_invariant)
+        assert report.verified is True
+        assert [(o.kind, o.status) for o in report.obligations] == \
+            [("postcondition", "VERIFIED")]

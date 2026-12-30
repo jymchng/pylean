@@ -4725,6 +4725,129 @@ def _declare_factor_specs(env: Environment, b: TermBuilder) -> None:
     b.add_theorem("eq_bit_true", to_de_brujin(ty, []),
                   to_de_brujin(val, []))
 
+    # le_bit_true : forall a b, le_bit a b = Bit.one -> a <= b
+    _le_bit = lambda a, b_: napp(napp(nconst("le_bit"), a), b_)
+    le_bit_motive_b0 = nlam(
+        "k", Nat,
+        nimp(_neq_bit(_le_bit(Zero, nvar("k")), bit_one),
+             _le(Zero, nvar("k"))))
+    le_bit_zero_body = _nat_rec(
+        le_bit_motive_b0,
+        nlam("h", _neq_bit(_le_bit(Zero, Zero), bit_one),
+             napp(nconst("zero_le"), Zero)),
+        nlam("k", Nat, nlam(
+            "ih", napp(le_bit_motive_b0, nvar("k")),
+            nlam("h", _neq_bit(_le_bit(Zero, _succ(nvar("k"))), bit_one),
+                 napp(nconst("zero_le"), _succ(nvar("k")))))),
+        nvar("b"), level=level_zero())
+    le_bit_zero = nlam("b", Nat, le_bit_zero_body)
+    le_bit_motive_a = nlam(
+        "a", Nat,
+        npi("b", Nat,
+            nimp(_neq_bit(_le_bit(nvar("a"), nvar("b")), bit_one),
+                 _le(nvar("a"), nvar("b")))))
+    le_bit_succ_b = nlam(
+        "k", Nat,
+        nlam("ihb",
+             nimp(_neq_bit(_le_bit(_succ(nvar("a")), nvar("k")), bit_one),
+                  _le(_succ(nvar("a")), nvar("k"))),
+             nlam("h", _neq_bit(_le_bit(_succ(nvar("a")),
+                                          _succ(nvar("k"))), bit_one),
+                  napp(nconst("le_succ_of_le"), nvar("a"), nvar("k"),
+                       napp(nvar("ih"), nvar("k"), nvar("h"))))))
+    le_bit_succ_case = _nat_rec(
+        nlam("k", Nat,
+             nimp(_neq_bit(_le_bit(_succ(nvar("a")), nvar("k")), bit_one),
+                  _le(_succ(nvar("a")), nvar("k")))),
+        nlam("h", _neq_bit(_le_bit(_succ(nvar("a")), Zero), bit_one),
+             _false_elim(
+                 _le(_succ(nvar("a")), Zero),
+                 napp(nconst("bit_zero_ne_one"), nvar("h")))),
+        le_bit_succ_b, nvar("b"), level=level_zero())
+    le_bit_succ_a = nlam(
+        "a", Nat,
+        nlam("ih", napp(le_bit_motive_a, nvar("a")),
+             nlam("b", Nat, le_bit_succ_case)))
+    le_bit_true_ty = npi(
+        "a", Nat, npi("b", Nat,
+            nimp(_neq_bit(_le_bit(nvar("a"), nvar("b")), bit_one),
+                 _le(nvar("a"), nvar("b")))))
+    le_bit_true_val = nlam(
+        "a", Nat, nlam(
+            "b", Nat,
+            napp(_nat_rec(le_bit_motive_a, le_bit_zero, le_bit_succ_a,
+                          nvar("a"), level=level_zero()), nvar("b"))))
+    b.add_theorem("le_bit_true", to_de_brujin(le_bit_true_ty, []),
+                  to_de_brujin(le_bit_true_val, []))
+
+    # le_bit_false : forall a b, le_bit a b = Bit.zero -> Not (a <= b)
+    le_bit_false_motive_b0 = nlam(
+        "k", Nat,
+        nimp(_neq_bit(_le_bit(Zero, nvar("k")), bit_zero),
+             _not(_le(Zero, nvar("k")))))
+    le_bit_false_zero_body = _nat_rec(
+        le_bit_false_motive_b0,
+        nlam("h", _neq_bit(_le_bit(Zero, Zero), bit_zero),
+             _false_elim(
+                 _not(_le(Zero, Zero)),
+                 napp(nconst("bit_zero_ne_one"),
+                      napp(nconst("eq_symm"), BitC, bit_one, bit_zero,
+                           nvar("h"))))),
+        nlam("k", Nat, nlam(
+            "ih", napp(le_bit_false_motive_b0, nvar("k")),
+            nlam("h", _neq_bit(_le_bit(Zero, _succ(nvar("k"))), bit_zero),
+                 _false_elim(
+                     _not(_le(Zero, _succ(nvar("k")))),
+                     napp(nconst("bit_zero_ne_one"),
+                          napp(nconst("eq_symm"), BitC, bit_one, bit_zero,
+                               nvar("h"))))))),
+        nvar("b"), level=level_zero())
+    le_bit_false_zero = nlam("b", Nat, le_bit_false_zero_body)
+    le_bit_false_motive_a = nlam(
+        "a", Nat,
+        npi("b", Nat,
+            nimp(_neq_bit(_le_bit(nvar("a"), nvar("b")), bit_zero),
+                 _not(_le(nvar("a"), nvar("b"))))))
+    le_bit_false_succ_b = nlam(
+        "k", Nat,
+        nlam("ihb",
+             nimp(_neq_bit(_le_bit(_succ(nvar("a")), nvar("k")), bit_zero),
+                  _not(_le(_succ(nvar("a")), nvar("k")))),
+             nlam("h", _neq_bit(_le_bit(_succ(nvar("a")),
+                                          _succ(nvar("k"))), bit_zero),
+                  nlam("hle", _le(_succ(nvar("a")), _succ(nvar("k"))),
+                       napp(napp(nvar("ih"), nvar("k"), nvar("h")),
+                            napp(nconst("le_succ_succ"), nvar("a"),
+                                 nvar("k"), nvar("hle")))))))
+    le_bit_false_succ_case = _nat_rec(
+        nlam("k", Nat,
+             nimp(_neq_bit(_le_bit(_succ(nvar("a")), nvar("k")), bit_zero),
+                  _not(_le(_succ(nvar("a")), nvar("k"))))),
+        nlam("h", _neq_bit(_le_bit(_succ(nvar("a")), Zero), bit_zero),
+             nlam("hle", _le(_succ(nvar("a")), Zero),
+                  _false_elim(
+                      FalseC,
+                      napp(nconst("succ_ne_zero"), nvar("a"),
+                           napp(nconst("le_zero"), _succ(nvar("a")),
+                                nvar("hle")))))),
+        le_bit_false_succ_b, nvar("b"), level=level_zero())
+    le_bit_false_succ_a = nlam(
+        "a", Nat,
+        nlam("ih", napp(le_bit_false_motive_a, nvar("a")),
+             nlam("b", Nat, le_bit_false_succ_case)))
+    le_bit_false_ty = npi(
+        "a", Nat, npi("b", Nat,
+            nimp(_neq_bit(_le_bit(nvar("a"), nvar("b")), bit_zero),
+                 _not(_le(nvar("a"), nvar("b"))))))
+    le_bit_false_val = nlam(
+        "a", Nat, nlam(
+            "b", Nat,
+            napp(_nat_rec(le_bit_false_motive_a, le_bit_false_zero,
+                          le_bit_false_succ_a, nvar("a"),
+                          level=level_zero()), nvar("b"))))
+    b.add_theorem("le_bit_false", to_de_brujin(le_bit_false_ty, []),
+                  to_de_brujin(le_bit_false_val, []))
+
 
 def declare_primes(env: Environment) -> None:
     """Declare the number-theory vocabulary and prove Euclid's theorem."""

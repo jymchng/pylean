@@ -515,13 +515,14 @@ and `factor 12` would exceed the default reduction fuel.
 - `is_one : Bit -> Prop` and `bit_cases : forall x, x = Bit.one \/ x = Bit.zero`
 - `bit_zero_ne_one : Not (Bit.zero = Bit.one)`
 - `eq_bit_true : forall a b, eq_bit a b = Bit.one -> a = b` (double induction)
+- `le_bit_true : forall a b, le_bit a b = Bit.one -> a <= b`
+- `le_bit_false : forall a b, le_bit a b = Bit.zero -> Not (a <= b)`
 
-Still unproved: `le_bit_true`, `dvd_bit_true`, the least-divisor
-minimality (`1 < least_div m`, `least_div m | m`, and no smaller divisor),
-the cofactor equation `m = d * cofactor m d` with `cofactor m d < m`, and
-the fuel induction giving `product (factor_fuel f n) = n` and
-`all_prime (factor n)` for `1 < n` when `f >= n`. These are inductions over
-the same `Nat.rec` scans as the definitions.
+Still unproved: `dvd_bit_true`, the least-divisor minimality (`1 < least_div m`,
+`least_div m | m`, and no smaller divisor), the cofactor equation
+`m = d * cofactor m d` with `cofactor m d < m`, and the fuel induction giving
+`product (factor_fuel f n) = n` and `all_prime (factor n)` for `1 < n` when
+`f >= n`. These are inductions over the same `Nat.rec` scans as the definitions.
 
 ## Axiom footprint
 

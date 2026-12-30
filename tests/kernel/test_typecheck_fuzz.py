@@ -137,8 +137,9 @@ def _mutate(e, rng, const_names, tc=None):
 
     if op == "const":
         pool = [n for n in const_names if n != node.name]
-        rng.shuffle(pool)
-        name = pool[0]
+        # Select by the local stream without consuming extra draws to shuffle
+        # a pool whose size changes when the declaration corpus grows.
+        name = pool[rng.randrange(len(pool))]
         if tc is not None:
             # a replacement with the *same* type would still be a valid
             # proof (e.g. an alias theorem), so prefer a different type:

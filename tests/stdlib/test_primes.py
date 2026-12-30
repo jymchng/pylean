@@ -220,3 +220,54 @@ def test_concrete_factorisation_of_twelve(primes_env):
              App(Const("Not"),
                  App(App(App(Const("Eq", (level_one(),)), Const("Nat")),
                      _num(12)), Const("Nat.zero"))))
+
+
+def test_le_bit_specifications_are_kernel_checked(primes_env):
+    env, _ = primes_env
+    tc = TypeChecker(env)
+    bit = Const("Bit")
+    one = Const("Bit.one")
+    zero = Const("Bit.zero")
+    le = lambda a, b: app_n(Const("Nat.le"), [a, b])  # noqa: E731
+    not_ = lambda p: App(Const("Not"), p)  # noqa: E731
+    expected = {
+        "le_bit_true": to_de_brujin(
+            npi("a", Nat, npi("b", Nat,
+                nimp(
+                    napp(napp(nconst("Eq", level_one()), nconst("Bit")),
+                         napp(napp(nconst("le_bit"), nvar("a")), nvar("b")),
+                         nconst("Bit.one")),
+                    napp(napp(nconst("Nat.le"), nvar("a")), nvar("b"))))), []),
+        "le_bit_false": to_de_brujin(
+            npi("a", Nat, npi("b", Nat,
+                nimp(
+                    napp(napp(nconst("Eq", level_one()), nconst("Bit")),
+                         napp(napp(nconst("le_bit"), nvar("a")), nvar("b")),
+                         nconst("Bit.zero")),
+                    napp(nconst("Not"),
+                         napp(napp(nconst("Nat.le"), nvar("a")), nvar("b")))))), []),
+    }
+    conv = Converter(env)
+    for name, statement in expected.items():
+        decl = env.get(name)
+        assert isinstance(decl, TheoremDecl)
+        assert conv.is_def_eq(decl.type, statement)
+        tc.check(decl.value, decl.type)
+        assert env.transitive_axioms(name) == []
+
+    cases = [
+        (0, 0, one, True),
+        (0, 3, one, True),
+        (2, 2, one, True),
+        (2, 3, one, True),
+        (3, 2, zero, False),
+        (1, 0, zero, False),
+    ]
+    for a, b, result, holds in cases:
+        h = app_n(Const("Eq.refl", (level_one(),)), [bit, result])
+        if holds:
+            tc.check(app_n(Const("le_bit_true"), [_num(a), _num(b), h]),
+                     le(_num(a), _num(b)))
+        else:
+            tc.check(app_n(Const("le_bit_false"), [_num(a), _num(b), h]),
+                     not_(le(_num(a), _num(b))))

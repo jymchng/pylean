@@ -3,8 +3,10 @@
 This document explains *why* PyLean is built the way it is: the term
 representation, the typing and reduction rules, inductive types, proof
 certificates, the tactic engine, automation, and the program-verification
-front end. The module-level map is in [ARCHITECTURE.md](ARCHITECTURE.md);
-the rule listing is in [type_theory.md](type_theory.md).
+front end. The module-level map is in [ARCHITECTURE.md](ARCHITECTURE.md),
+whose kernel section carries the capability table - what the kernel supports,
+partially supports or rejects, each row pinned by a test; the rule listing is
+in [type_theory.md](type_theory.md).
 
 ## Design goals
 

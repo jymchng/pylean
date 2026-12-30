@@ -75,6 +75,39 @@ rather than a review.
 | `kernel/recursion.py` | Rejects direct self-reference in definitions; recursion must go through a recursor. |
 | `kernel/certificates.py` | Serialisable `ProofCertificate` plus independent re-validation. |
 
+### What the kernel can and cannot do
+
+One row per capability, with the test that pins it. `supported` means the rule
+is there for the shape named, `partial` that it is there with a stated
+restriction, `rejected` that the kernel refuses the shape by design. The
+`reason` column says why a shape is not supported; the rows are cross-checked
+against the kernel sources (each names a rule the code implements) and
+`tests/kernel/test_architecture_capabilities.py` parses this table and checks
+that every named test still exists and is still defined.
+
+| capability | status | pinned by | reason |
+| --- | --- | --- | --- |
+| structural recursion through a generated recursor | supported | `tests/kernel/test_recursion.py::test_recursor_based_definition_accepted` | |
+| general recursion (a definition naming itself) | rejected | `tests/kernel/test_recursion.py::test_self_reference_rejected` | no fixpoint or well-founded recursor is a kernel primitive; recursion has to go through a recursor |
+| strong recursion for `Nat` (`Nat.strong_rec`) | supported | `tests/kernel/test_strong_rec.py::test_strong_rec_reduces_on_a_concrete_number` | derived in the standard library from `Nat.rec` and `Sumbool`, not a kernel primitive |
+| large elimination from a `Prop` inductive | partial | `tests/kernel/test_inductives.py::test_singleton_rule_rejects_two_ctors` | into `Type` only for one constructor with no non-proof fields (the singleton rule) |
+| strict positivity of inductive fields | supported | `tests/kernel/test_inductives.py::test_negative_occurrence_rejected` | a negative occurrence raises `PositiveOccurrenceError` |
+| nested inductive through `List` | supported | `tests/kernel/test_nested_inductive.py::test_a_tree_with_a_list_tree_field_is_accepted` | |
+| nested inductive through `Option` | supported | `tests/kernel/test_nested_inductive.py::test_a_tree_with_an_option_tree_field_is_accepted` | |
+| nested inductive through any other container | rejected | `tests/kernel/test_nested_inductive.py::test_a_parameterised_container_is_refused_by_name` | only the containers in `_NESTED_CONTAINERS` have a mapped recursor, and an indexed container's index is not remapped through the fold |
+| nested occurrence in a mutual block | rejected | `tests/kernel/test_nested_inductive.py::test_a_nested_mutual_member_is_rejected` | the mapped induction hypothesis is generated per single inductive |
+| negative nested occurrence | rejected | `tests/kernel/test_nested_inductive.py::test_a_negative_nested_occurrence_is_rejected` | it is a negative occurrence, so the positivity check rejects it |
+| indexed inductives (`Vec A n`) | supported | `tests/kernel/test_indexed_inductive.py::test_vec_is_accepted` | |
+| mutual inductive blocks (atomic API, block-wide principle) | supported | `tests/kernel/test_mutual_block.py::test_the_even_recursor_carries_a_motive_for_both_members` | |
+| indexed mutual elimination (index remapping) | supported | `tests/kernel/test_mutual_block.py::test_an_indexed_mutual_block_gets_the_block_wide_principle` | |
+| recursor iota for parameterised inductives | supported | `tests/kernel/test_recursor_iota.py::test_recursor_iota_substitutes_parameter_and_ih` | |
+| reduction | supported | `tests/kernel/test_reduction.py::test_fuel_exhaustion_fails_closed` | fuel-bounded: exhaustion is a `ReductionError`, never a hang |
+| independent `Environment.copy()` | supported | `tests/kernel/test_environment_copy.py::test_adding_to_the_copy_leaves_the_original` | |
+| append-only, idempotent environment | supported | `tests/kernel/test_environment_extra.py::test_importing_the_same_declaration_twice_is_idempotent` | a different declaration under an existing name is a `KernelError` |
+| the checker never accepts an ill-typed term | supported | `tests/kernel/test_typecheck_fuzz.py::test_kernel_never_accepts_an_ill_typed_mutation` | |
+| a de Bruijn index past the local context | rejected | `tests/kernel/test_free_vars.py::test_a_var_past_the_context_is_a_kernel_error` | it is a free variable, so the term is ill-scoped |
+| proof certificates | supported | `tests/kernel/test_certificate_roundtrip.py::test_every_stdlib_theorem_roundtrips` | |
+
 ### Recursion is structural only
 
 The kernel's only recursion principle is the **recursor generated for an
